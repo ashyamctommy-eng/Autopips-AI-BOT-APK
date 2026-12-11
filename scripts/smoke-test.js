@@ -19,13 +19,16 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = 3199;
-const BASE = `http://127.0.0.1:${PORT}`;
+const EXTERNAL_BASE = process.env.SMOKE_BASE_URL || '';
+const EXTERNAL = Boolean(EXTERNAL_BASE);
+const BASE = EXTERNAL_BASE || `http://127.0.0.1:${PORT}`;
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'apips-smoke-'));
-const ADMIN_EMAIL = 'admin@test.local';
-const ADMIN_PASSWORD = `Test-${crypto.randomBytes(12).toString('base64url')}`;
-const APP_SECRET = crypto.randomBytes(48).toString('hex');
-const USER_EMAIL = `trader-${Date.now()}@example.com`;
-const USER_PASSWORD = `Trader-${crypto.randomBytes(8).toString('base64url')}`;
+const DATA_DIR = process.env.SMOKE_DATA_DIR || path.join(TMP, 'data');
+const ADMIN_EMAIL = process.env.SMOKE_ADMIN_EMAIL || 'admin@test.local';
+const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD || `Test-${crypto.randomBytes(12).toString('base64url')}`;
+const APP_SECRET = process.env.SMOKE_APP_SECRET || crypto.randomBytes(48).toString('hex');
+const USER_EMAIL = process.env.SMOKE_USER_EMAIL || `trader-${Date.now()}@example.com`;
+const USER_PASSWORD = process.env.SMOKE_USER_PASSWORD || `Trader-${crypto.randomBytes(8).toString('base64url')}`;
 
 let passed = 0;
 let server;
@@ -83,7 +86,7 @@ async function waitForServer() {
 }
 
 async function main() {
-  console.log('AUTO PIPS portal — end-to-end smoke test\n');
+  console.log(`AUTO PIPS portal — end-to-end smoke test${EXTERNAL ? ` against ${BASE}` : ''}\n`);
 
   const receiptPng = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=',
@@ -92,31 +95,33 @@ async function main() {
   const testApkPath = path.join(TMP, 'AUTO-PIPS-AI-BOT-v9.9.9.apk');
   fs.writeFileSync(testApkPath, Buffer.concat([Buffer.from('PK\u0003\u0004'), Buffer.alloc(4096, 0x41)]));
 
-  server = spawn(process.execPath, ['server.js'], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      HOST: '127.0.0.1',
-      NODE_ENV: 'test',
-      DATA_DIR: path.join(TMP, 'data'),
-      STORAGE_DIR: path.join(TMP, 'storage'),
-      APP_SECRET,
-      ADMIN_EMAIL,
-      ADMIN_PASSWORD,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let serverLog = '';
-  server.stdout.on('data', (chunk) => {
-    serverLog += chunk.toString();
-  });
-  server.stderr.on('data', (chunk) => {
-    serverLog += chunk.toString();
-  });
-  server.on('exit', (code) => {
-    if (code !== 0 && code !== null) console.error(`[server exited ${code}]\n${serverLog}`);
-  });
+  if (!EXTERNAL) {
+    server = spawn(process.execPath, ['server.js'], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PORT: String(PORT),
+        HOST: '127.0.0.1',
+        NODE_ENV: 'test',
+        DATA_DIR,
+        STORAGE_DIR: process.env.SMOKE_STORAGE_DIR || path.join(TMP, 'storage'),
+        APP_SECRET,
+        ADMIN_EMAIL,
+        ADMIN_PASSWORD,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let serverLog = '';
+    server.stdout.on('data', (chunk) => {
+      serverLog += chunk.toString();
+    });
+    server.stderr.on('data', (chunk) => {
+      serverLog += chunk.toString();
+    });
+    server.on('exit', (code) => {
+      if (code !== 0 && code !== null) console.error(`[server exited ${code}]\n${serverLog}`);
+    });
+  }
 
   try {
     await waitForServer();
@@ -332,7 +337,7 @@ async function main() {
     await user2.request('/api/license/activate', { method: 'POST', body: {} });
 
     // Simulate a plan running out without waiting 30 days.
-    const directDb = new DatabaseSync(path.join(TMP, 'data', 'portal.db'));
+    const directDb = new DatabaseSync(path.join(DATA_DIR, 'portal.db'));
     directDb.prepare('UPDATE licenses SET expires_at = ? WHERE id = ?').run('2000-01-01T00:00:00.000Z', renewedLicenseId);
     directDb.close();
 
@@ -352,6 +357,19 @@ async function main() {
       body: { license_key: renewedAgain.data.autoLicense, device_hwid: 'android-renewal-hwid-0003' },
     });
     check('renewed license verifies for the Android app', verifyRenewed.data.valid === true);
+
+    if (process.env.SMOKE_STATE_FILE) {
+      fs.writeFileSync(
+        process.env.SMOKE_STATE_FILE,
+        JSON.stringify({
+          userEmail: USER_EMAIL,
+          userId: found.id,
+          licenseKey: renewedAgain.data.autoLicense,
+          deviceHwid: 'android-renewal-hwid-0003',
+          userPassword: USER_PASSWORD,
+        }, null, 2)
+      );
+    }
 
     const logs = await admin.request('/api/admin/logs?limit=500');
     const actions = new Set(logs.data.logs.map((log) => log.action));

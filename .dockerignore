@@ -1,0 +1,15 @@
+node_modules
+data
+storage
+.preview
+deliverables
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+*.apk
+*.db
+*.db-*
+.DS_Store
