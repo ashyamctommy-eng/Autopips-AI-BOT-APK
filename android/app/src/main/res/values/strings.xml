@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Auto Pips AI</string>
+    <string name="license_key">License key</string>
+    <string name="device_id">Device ID</string>
+    <string name="verify_unlock">Verify &amp; unlock</string>
+    <string name="license_active">LICENSE ACTIVE</string>
+    <string name="access_locked">ACCESS LOCKED</string>
+    <string name="connection_problem">CONNECTION PROBLEM</string>
+    <string name="check_again">Check again</string>
+    <string name="support_email">support@autopips.ai</string>
+</resources>
