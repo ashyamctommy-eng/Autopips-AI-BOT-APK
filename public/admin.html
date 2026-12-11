@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <meta name="robots" content="noindex">
+  <title>Command Center — AUTO PIPS AI BOT</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232563EB'/%3E%3Cpath d='M16 48V28l16-10 16 10v20M26 48V37l6-4 6 4v11M16 48h32' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<div id="bootScreen" class="loading-screen">
+  <div>
+    <div class="logo" style="justify-content:center;margin-bottom:18px">
+      <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
+      <span class="logo-text"><strong>AUTO PIPS</strong><span>COMMAND CENTER</span></span>
+    </div>
+    <div class="spinner"></div>
+    <p class="tiny dim" style="margin-top:12px">Authenticating command access…</p>
+  </div>
+</div>
+
+<div id="deniedView" hidden class="loading-screen">
+  <div class="card" style="max-width:420px;width:100%;padding:30px 26px">
+    <div class="lock-orb" style="margin:0 auto 14px"><svg><use href="/icons.svg#i-lock"></use></svg></div>
+    <h2 style="font-size:18px;margin-bottom:6px">Command access required</h2>
+    <p class="muted tiny" style="line-height:1.7">This console is restricted to administrators. Sign in with an administrator account to continue.</p>
+    <a class="btn btn-primary full mt-20" href="/">Go to sign in</a>
+  </div>
+</div>
+
+<div id="adminShell" class="admin-layout" hidden>
+  <aside class="admin-sidebar">
+    <div class="sidebar-brand">
+      <a class="logo" href="/admin">
+        <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
+        <span class="logo-text"><strong>AUTO PIPS</strong><span>COMMAND CENTER</span></span>
+      </a>
+    </div>
+    <div>
+      <div class="sidebar-label">Operations</div>
+      <nav class="sidebar-nav" aria-label="Admin sections">
+        <button type="button" class="active" data-tab="subscribers">
+          <svg><use href="/icons.svg#i-users"></use></svg><span>Subscribers</span><span class="nav-count" id="navSubscribers">0</span>
+        </button>
+        <button type="button" data-tab="vault">
+          <svg><use href="/icons.svg#i-key"></use></svg><span>License vault</span><span class="nav-count" id="navLicenses">0</span>
+        </button>
+        <button type="button" data-tab="apk">
+          <svg><use href="/icons.svg#i-android"></use></svg><span>APK manager</span>
+        </button>
+        <button type="button" data-tab="logs">
+          <svg><use href="/icons.svg#i-scroll"></use></svg><span>Activity log</span>
+        </button>
+      </nav>
+    </div>
+    <div class="sidebar-foot">
+      <div class="sidebar-user">
+        <span class="avatar" id="adminAvatar">A</span>
+        <div><b id="adminEmail">admin@autopips.ai</b><span>Administrator</span></div>
+      </div>
+      <a href="/" class="row tiny" style="color:var(--muted);text-decoration:none;justify-content:space-between">
+        <span>Subscriber portal</span><svg width="13" height="13"><use href="/icons.svg#i-external"></use></svg>
+      </a>
+      <button class="btn btn-ghost btn-xs full" type="button" id="adminLogout" style="margin-top:10px">
+        <svg><use href="/icons.svg#i-logout"></use></svg> Sign out
+      </button>
+    </div>
+  </aside>
+
+  <div class="admin-body">
+    <header class="admin-topbar">
+      <div>
+        <h1 id="adminTitle">Subscriber control</h1>
+        <p id="adminSubtitle">Approve payments, unlock access and manage licenses.</p>
+      </div>
+      <div class="top-actions">
+        <span class="badge badge-emerald"><span class="dot"></span>License API online</span>
+        <button class="btn btn-ghost btn-sm" id="refreshBtn" type="button">
+          <svg><use href="/icons.svg#i-refresh"></use></svg><span>Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="admin-main">
+      <section class="kpi-grid" id="kpiGrid" aria-label="Key metrics"></section>
+
+      <!-- Subscribers -->
+      <section class="tab-panel active" id="tab-subscribers">
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Subscriber access &amp; payments</h2>
+              <p id="subscriberSummary">Loading subscribers…</p>
+            </div>
+            <div class="head-right">
+              <div class="toolbar">
+                <div class="search-wrap">
+                  <svg><use href="/icons.svg#i-search"></use></svg>
+                  <input class="input" id="subscriberSearch" type="search" placeholder="Search email, key or hash" aria-label="Search subscribers">
+                </div>
+                <select class="select" id="subscriberStatus" aria-label="Filter by status">
+                  <option value="">All statuses</option>
+                  <option value="PENDING_PAYMENT">Pending payment</option>
+                  <option value="UNDER_REVIEW">Under review</option>
+                  <option value="ACTIVE_UNLOCKED">Active unlocked</option>
+                  <option value="LOCKED_SUSPENDED">Locked out</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Subscriber</th>
+                  <th>Plan</th>
+                  <th>Payment proof</th>
+                  <th>License</th>
+                  <th>Access</th>
+                  <th style="text-align:right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="subscriberRows">
+                <tr><td colspan="6" class="table-empty">Loading subscribers…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- License vault -->
+      <section class="tab-panel" id="tab-vault">
+        <div class="panel-grid" style="margin-bottom:16px">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Generate &amp; assign license</h2>
+                <p>Cryptographic APIPS key with a fixed duration and device limit.</p>
+              </div>
+            </div>
+            <div class="section-body">
+              <form id="generateForm">
+                <div class="admin-form-grid">
+                  <div class="field full-row">
+                    <label for="genUser">Assign to subscriber</label>
+                    <select class="select" id="genUser" required>
+                      <option value="">Select a subscriber…</option>
+                    </select>
+                    <p class="form-help">Generating a new key replaces any existing license for this subscriber.</p>
+                  </div>
+                  <div class="field">
+                    <label for="genDuration">Duration</label>
+                    <select class="select" id="genDuration">
+                      <option value="30">30 days</option>
+                      <option value="90" selected>90 days</option>
+                      <option value="0">Lifetime</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="genDevices">Device lock</label>
+                    <select class="select" id="genDevices">
+                      <option value="1" selected>1 Android device</option>
+                    </select>
+                    <p class="form-help">Scalping Edition licenses are single-device.</p>
+                  </div>
+                  <div class="field full-row">
+                    <label for="genNotes">Internal note (optional)</label>
+                    <input class="input" id="genNotes" maxlength="300" placeholder="e.g. Manual renewal — June cohort">
+                  </div>
+                </div>
+                <button class="btn btn-primary full" type="submit">
+                  <svg><use href="/icons.svg#i-key"></use></svg> Generate &amp; assign license
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Bulk key generator</h2>
+                <p>Create standalone keys to issue later from the vault.</p>
+              </div>
+            </div>
+            <div class="section-body">
+              <form id="bulkForm">
+                <div class="admin-form-grid">
+                  <div class="field">
+                    <label for="bulkCount">Number of keys</label>
+                    <input class="input mono" id="bulkCount" type="number" min="1" max="50" value="5" required>
+                  </div>
+                  <div class="field">
+                    <label for="bulkDuration">Duration</label>
+                    <select class="select" id="bulkDuration">
+                      <option value="30">30 days</option>
+                      <option value="90" selected>90 days</option>
+                      <option value="0">Lifetime</option>
+                    </select>
+                  </div>
+                </div>
+                <button class="btn btn-ghost full" type="submit">
+                  <svg><use href="/icons.svg#i-layers"></use></svg> Generate keys
+                </button>
+              </form>
+              <div id="generatedKeys" class="generated-keys mt-16"></div>
+              <div class="banner-inline mt-16">
+                <svg><use href="/icons.svg#i-shield"></use></svg>
+                <span>Keys are stored hashed with an encrypted vault copy. Copy them now and deliver through your secure channel.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>License vault</h2>
+              <p id="licenseSummary">Loading licenses…</p>
+            </div>
+            <div class="head-right">
+              <div class="toolbar">
+                <div class="search-wrap">
+                  <svg><use href="/icons.svg#i-search"></use></svg>
+                  <input class="input" id="licenseSearch" type="search" placeholder="Search key or subscriber" aria-label="Search licenses">
+                </div>
+                <select class="select" id="licenseStatus" aria-label="Filter licenses">
+                  <option value="">All licenses</option>
+                  <option value="READY_TO_ACTIVATE">Ready to activate</option>
+                  <option value="ACTIVE">Active</option>
+                  <option value="REVOKED">Revoked</option>
+                  <option value="EXPIRED">Expired</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>License key</th>
+                  <th>Assigned to</th>
+                  <th>Duration</th>
+                  <th>State</th>
+                  <th>Device</th>
+                  <th>Expires</th>
+                  <th style="text-align:right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="licenseRows">
+                <tr><td colspan="7" class="table-empty">Loading licenses…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- APK manager -->
+      <section class="tab-panel" id="tab-apk">
+        <div class="panel-grid" style="margin-bottom:16px">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Publish APK build</h2>
+                <p>Files land in private storage and stream only through the gated download route.</p>
+              </div>
+            </div>
+            <div class="section-body">
+              <form id="apkForm">
+                <div class="field">
+                  <label for="apkFile">Android package (.apk)</label>
+                  <label class="upload-zone" for="apkFile" id="apkDrop">
+                    <span class="upload-icon"><svg><use href="/icons.svg#i-upload"></use></svg></span>
+                    <span class="upload-text">
+                      <b id="apkFileName">Choose an .apk file</b>
+                      <span>Max 300 MB · stored privately</span>
+                    </span>
+                    <input id="apkFile" name="apk" type="file" accept=".apk,application/vnd.android.package-archive" required>
+                  </label>
+                </div>
+                <div class="admin-form-grid">
+                  <div class="field">
+                    <label for="apkVersion">Version tag</label>
+                    <input class="input mono" id="apkVersion" placeholder="v2.5.1" value="v2.5.1" required>
+                  </div>
+                  <div class="field">
+                    <label for="apkRelease">Release date</label>
+                    <input class="input" id="apkRelease" type="text" value="" disabled>
+                  </div>
+                  <div class="field full-row">
+                    <label for="apkNotes">Release notes</label>
+                    <textarea class="textarea" id="apkNotes" maxlength="2000" placeholder="What changed in this build?"></textarea>
+                  </div>
+                </div>
+                <label class="checkbox mb-0" style="margin-bottom:14px">
+                  <input type="checkbox" id="apkActivate" checked>
+                  <span>Publish immediately as the active build for all verified subscribers</span>
+                </label>
+                <button class="btn btn-primary full" type="submit">
+                  <svg><use href="/icons.svg#i-upload"></use></svg> Upload &amp; publish build
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Download log</h2>
+                <p>Latest gated downloads per subscriber.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" style="min-width:0">
+                <thead>
+                  <tr><th>Subscriber</th><th>Build</th><th>When</th></tr>
+                </thead>
+                <tbody id="downloadRows">
+                  <tr><td colspan="3" class="table-empty">Loading downloads…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Build history</h2>
+              <p id="apkSummary">Loading builds…</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Size</th>
+                  <th>Released</th>
+                  <th>Downloads</th>
+                  <th>State</th>
+                  <th style="text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="apkVersions">
+                <tr><td colspan="6" class="table-empty">Loading builds…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Logs -->
+      <section class="tab-panel" id="tab-logs">
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Administrator action log</h2>
+              <p>Every access change, license event and APK action, timestamped.</p>
+            </div>
+            <div class="head-right">
+              <div class="search-wrap">
+                <svg><use href="/icons.svg#i-search"></use></svg>
+                <input class="input" id="logSearch" type="search" placeholder="Search actions" aria-label="Search log">
+              </div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>Time</th><th>Action</th><th>Actor</th><th>Target</th><th>Details</th></tr>
+              </thead>
+              <tbody id="logRows">
+                <tr><td colspan="5" class="table-empty">Loading activity…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+
+<script src="/js/common.js"></script>
+<script src="/js/admin.js"></script>
+</body>
+</html>

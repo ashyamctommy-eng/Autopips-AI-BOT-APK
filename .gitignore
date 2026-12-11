@@ -1,0 +1,14 @@
+node_modules/
+data/
+.preview/
+storage/apk/*
+!storage/apk/.gitkeep
+storage/receipts/*
+!storage/receipts/.gitkeep
+.env
+*.log
+*.apk
+*.db
+*.db-*
+
+deliverables/

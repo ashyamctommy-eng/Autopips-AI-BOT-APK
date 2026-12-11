@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0A0E17">
+  <meta name="description" content="AUTO PIPS AI BOT subscriber portal. Manage your license, verify payment and download the Scalping Edition APK.">
+  <title>AUTO PIPS AI BOT — Subscriber Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%232563EB'/%3E%3Cpath d='M16 48V28l16-10 16 10v20M26 48V37l6-4 6 4v11M16 48h32' fill='none' stroke='white' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+
+<!-- Boot -->
+<div id="bootScreen" class="loading-screen">
+  <div>
+    <div class="logo" style="justify-content:center;margin-bottom:18px">
+      <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
+      <span class="logo-text"><strong>AUTO PIPS</strong><span>AI BOT</span></span>
+    </div>
+    <div class="spinner"></div>
+    <p class="tiny dim" style="margin-top:12px">Securing your session…</p>
+  </div>
+</div>
+
+<!-- ============================ AUTH ============================ -->
+<div id="authView" hidden>
+  <div class="auth-shell">
+    <aside class="brand-panel">
+      <div class="brand-top">
+        <a class="logo" href="/" aria-label="AUTO PIPS AI BOT home">
+          <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
+          <span class="logo-text"><strong>AUTO PIPS</strong><span>AI BOT</span></span>
+        </a>
+        <span class="brand-status"><span class="dot"></span>LICENSE SERVER ONLINE</span>
+      </div>
+
+      <div class="brand-content">
+        <span class="eyebrow">Scalping Edition · v2.5.0</span>
+        <h1>Trade the edge.<br>License the <em>engine.</em></h1>
+        <p class="brand-lede">
+          One private console for your AUTO PIPS AI BOT subscription. Verify payment,
+          activate your license, bind your Android device and download the latest build.
+        </p>
+
+        <div class="feature-pills">
+          <span class="feature-pill"><svg><use href="/icons.svg#i-shield-check"></use></svg>AES-256 license vault</span>
+          <span class="feature-pill"><svg><use href="/icons.svg#i-phone"></use></svg>1:1 device binding</span>
+          <span class="feature-pill"><svg><use href="/icons.svg#i-activity"></use></svg>15-minute heartbeat</span>
+        </div>
+
+        <div class="brand-stats" aria-label="Platform facts">
+          <div class="brand-stat"><b>15 min</b><span>Live validation</span></div>
+          <div class="brand-stat"><b>1 : 1</b><span>Device lock</span></div>
+          <div class="brand-stat"><b>24 / 7</b><span>Engine access</span></div>
+        </div>
+
+        <div class="terminal-card" aria-hidden="true">
+          <div class="terminal-bar"><i></i><i></i><i></i><span>license-gateway.log</span></div>
+          <div class="terminal-body">
+            <div class="term-line"><b>POST</b> /api/v1/license/verify</div>
+            <div class="term-line">payload: { license_key: <span class="ok">"APIPS-••••-••••-991M"</span>, device_hwid: "a1b2…" }</div>
+            <div class="term-line"><span class="ok">200 OK</span> · status=ACTIVE · expires=2026-12-31</div>
+            <div class="term-line"><span class="ok">✓</span> Scalping engine unlocked</div>
+            <div class="term-line"><span class="warn">↻</span> next heartbeat in 15:00 <span class="cursor"></span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="brand-foot">
+        <span>Private distribution · Android + MT5 bridge</span>
+        <span>© 2026 AUTO PIPS AI</span>
+      </div>
+    </aside>
+
+    <main class="auth-panel">
+      <div class="auth-card">
+        <div class="mobile-brand">
+          <a class="logo" href="/">
+            <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
+            <span class="logo-text"><strong>AUTO PIPS</strong><span>AI BOT</span></span>
+          </a>
+          <span class="badge badge-emerald"><span class="dot"></span>Online</span>
+        </div>
+
+        <div class="auth-heading">
+          <div class="kicker">Subscriber access</div>
+          <h2 id="authTitle">Welcome back</h2>
+          <p id="authSubtitle">Sign in to reach your license vault and private APK build.</p>
+        </div>
+
+        <div class="auth-tabs" role="tablist" aria-label="Authentication">
+          <button type="button" class="active" data-auth-tab="login" role="tab" aria-selected="true">Sign in</button>
+          <button type="button" data-auth-tab="register" role="tab" aria-selected="false">Create account</button>
+        </div>
+
+        <div id="authError" class="form-error" role="alert"></div>
+
+        <form id="loginForm" autocomplete="on" novalidate>
+          <div class="field">
+            <label for="loginEmail">Email address</label>
+            <input class="input" id="loginEmail" name="email" type="email" inputmode="email" autocomplete="email" placeholder="trader@example.com" required>
+          </div>
+          <div class="field">
+            <label for="loginPassword">Password</label>
+            <div class="password-wrap">
+              <input class="input" id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+              <button class="password-toggle" type="button" data-toggle-password="loginPassword" aria-label="Show password">
+                <svg><use href="/icons.svg#i-eye"></use></svg>
+              </button>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-lg btn-block auth-submit" type="submit" data-submit>
+            <span>Sign in to portal</span>
+            <svg><use href="/icons.svg#i-arrow-right"></use></svg>
+          </button>
+          <p class="auth-alt">New subscriber? <a href="#" data-auth-tab="register">Create your account</a></p>
+        </form>
+
+        <form id="registerForm" autocomplete="on" novalidate hidden>
+          <div class="field">
+            <label for="registerEmail">Email address</label>
+            <input class="input" id="registerEmail" name="email" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" required>
+          </div>
+          <div class="field">
+            <label for="registerPassword">Password</label>
+            <div class="password-wrap">
+              <input class="input" id="registerPassword" name="password" type="password" autocomplete="new-password" placeholder="At least 8 characters" minlength="8" required>
+              <button class="password-toggle" type="button" data-toggle-password="registerPassword" aria-label="Show password">
+                <svg><use href="/icons.svg#i-eye"></use></svg>
+              </button>
+            </div>
+            <p class="form-help">Use 8+ characters. You will pick a plan after registration.</p>
+          </div>
+          <div class="field">
+            <label for="registerConfirm">Confirm password</label>
+            <input class="input" id="registerConfirm" name="confirm" type="password" autocomplete="new-password" placeholder="Repeat password" required>
+          </div>
+          <button class="btn btn-primary btn-lg btn-block auth-submit" type="submit" data-submit>
+            <span>Create subscriber account</span>
+            <svg><use href="/icons.svg#i-arrow-right"></use></svg>
+          </button>
+          <p class="auth-alt">Already have access? <a href="#" data-auth-tab="login">Sign in</a></p>
+        </form>
+
+        <p class="auth-legal">
+          By continuing you agree to the AUTO PIPS terms of use. Licenses are bound to one Android device
+          and verified on launch plus every 15 minutes while trading.
+        </p>
+      </div>
+      <p class="auth-support">Need help? <a href="mailto:support@autopips.ai">support@autopips.ai</a></p>
+    </main>
+  </div>
+</div>
+
+<!-- ============================ APP ============================ -->
+<div id="appView" hidden>
+  <header class="app-header">
+    <a class="logo" href="/">
+      <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
+      <span class="logo-text"><strong>AUTO PIPS</strong><span>AI BOT</span></span>
+    </a>
+    <nav class="app-nav" aria-label="Portal">
+      <a href="/" class="active">Dashboard</a>
+      <a href="/admin" id="adminLink" hidden>Admin console</a>
+    </nav>
+    <div class="header-right">
+      <span class="badge badge-slate" id="headerEdition">Scalping Edition</span>
+      <div class="header-user">
+        <span class="header-email" id="headerEmail"></span>
+        <span class="avatar" id="headerAvatar">A</span>
+      </div>
+      <button class="icon-btn" id="logoutBtn" type="button" title="Sign out" aria-label="Sign out">
+        <svg><use href="/icons.svg#i-logout"></use></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <section id="statusBanner" aria-live="polite"></section>
+    <div class="dashboard-grid">
+      <section class="span-7" id="licensePanel"></section>
+      <section class="span-5" id="apkPanel"></section>
+      <section class="span-7" id="paymentPanel"></section>
+      <aside class="span-5" id="accountPanel"></aside>
+    </div>
+  </main>
+
+  <footer class="page-foot">
+    <span>AUTO PIPS AI BOT · Scalping Edition · v2.5.0</span>
+    <span>License server: <span class="mono">/api/v1/license/verify</span></span>
+  </footer>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+
+<script src="/js/common.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>
