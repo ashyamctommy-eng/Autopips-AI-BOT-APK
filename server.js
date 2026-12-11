@@ -66,6 +66,14 @@ app.use((req, res, next) => {
   next();
 });
 
+// Paystack signs the raw request body. This route must be mounted before the
+// global JSON parser so the signature can be verified over the exact bytes.
+app.post(
+  '/api/v1/payments/paystack/webhook',
+  express.raw({ type: 'application/json', limit: '1mb' }),
+  paystackWebhook
+);
+
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
@@ -255,6 +263,11 @@ function getPublicConfig() {
       hint: m.hint,
     })),
     supportEmail: config.SUPPORT_EMAIL,
+    paystack: {
+      enabled: config.PAYSTACK.ENABLED,
+      link: config.PAYSTACK.ENABLED ? config.PAYSTACK.PAYMENT_LINK : null,
+      currency: config.PAYSTACK.CURRENCY,
+    },
   };
 }
 
@@ -312,6 +325,216 @@ function removeApkFile(filename) {
   if (!filename) return;
   const full = path.join(config.APK_DIR, path.basename(filename));
   fs.promises.unlink(full).catch(() => {});
+}
+
+/* ------------------------------------------------------------------ */
+/* Paystack webhook                                                   */
+/* ------------------------------------------------------------------ */
+
+function paystackMoney(amount, currency) {
+  const value = Number(amount);
+  if (!Number.isFinite(value)) return `${currency || ''} ?`;
+  return `${currency || ''} ${(value / 100).toFixed(2)}`;
+}
+
+function paystackPlanForAmount(amount, currency, metadata) {
+  if (currency !== config.PAYSTACK.CURRENCY) return null;
+  let meta = metadata;
+  if (typeof meta === 'string') {
+    try { meta = JSON.parse(meta); } catch { meta = null; }
+  }
+  const metadataPlan = meta && typeof meta === 'object' ? meta.plan || meta.plan_id : null;
+  if (
+    metadataPlan &&
+    hasOwn(config.PLANS, metadataPlan) &&
+    config.PAYSTACK.PLAN_PRICES[metadataPlan] === amount
+  ) {
+    return metadataPlan;
+  }
+  const matches = Object.keys(config.PAYSTACK.PLAN_PRICES).filter(
+    (planId) => config.PAYSTACK.PLAN_PRICES[planId] === amount
+  );
+  return matches.length === 1 ? matches[0] : null;
+}
+
+async function verifyPaystackReference(reference) {
+  const url = `${config.PAYSTACK.VERIFY_BASE_URL}/transaction/verify/${encodeURIComponent(reference)}`;
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${config.PAYSTACK.SECRET_KEY}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(12000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || !payload || payload.status !== true || !payload.data) {
+    throw new Error(`Paystack verification failed (${response.status}).`);
+  }
+  return payload.data;
+}
+
+function markPaystackPayment(id, status, reason, verified, email) {
+  const ts = nowIso();
+  db.prepare(
+    `UPDATE paystack_payments
+     SET status = ?, reason = ?, verified_json = ?, email = COALESCE(?, email), processed_at = ?
+     WHERE id = ?`
+  ).run(status, reason || null, verified ? JSON.stringify(verified) : null, email || null, ts, id);
+  logAction({
+    actorEmail: 'paystack',
+    action: status === 'VERIFY_FAILED' ? 'PAYSTACK_VERIFICATION_FAILED' : 'PAYSTACK_PAYMENT_REVIEW',
+    targetEmail: email || null,
+    details: `${reason || 'Review required'}${verified && verified.reference ? ` · ref ${verified.reference}` : ''}${verified && verified.amount ? ` · ${paystackMoney(verified.amount, verified.currency)}` : ''}`,
+  });
+}
+
+async function paystackWebhook(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!config.PAYSTACK.SECRET_KEY) {
+    return res.status(503).json({ status: false, message: 'Paystack is not configured.' });
+  }
+  const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const signature = String(req.get('x-paystack-signature') || '');
+  const expected = crypto.createHmac('sha512', config.PAYSTACK.SECRET_KEY).update(rawBody).digest();
+  let provided;
+  try {
+    provided = Buffer.from(signature, 'hex');
+  } catch {
+    provided = Buffer.alloc(0);
+  }
+  if (!signature || provided.length !== expected.length || !crypto.timingSafeEqual(expected, provided)) {
+    return res.status(401).json({ status: false, message: 'Invalid Paystack signature.' });
+  }
+
+  let event;
+  try {
+    event = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return res.status(400).json({ status: false, message: 'Invalid JSON body.' });
+  }
+  if (!event || event.event !== 'charge.success') {
+    return res.json({ status: true, ignored: true });
+  }
+
+  const data = event.data || {};
+  const reference = text(data.reference, 200);
+  if (!reference) {
+    return res.json({ status: true, ignored: true });
+  }
+  const email = text(data.customer?.email || data.customer_email, 254).toLowerCase() || null;
+  const amount = Number.isFinite(Number(data.amount)) ? Number(data.amount) : null;
+  const currency = text(data.currency, 8).toUpperCase() || null;
+  const payloadJson = rawBody.toString('utf8').slice(0, 100000);
+  const insert = db
+    .prepare(
+      `INSERT OR IGNORE INTO paystack_payments
+        (reference, event, status, email, amount, currency, payload_json, created_at)
+       VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?)`
+    )
+    .run(reference, event.event, email, amount, currency, payloadJson, nowIso());
+  if (insert.changes === 0) {
+    // The unique reference is the idempotency key. A retry never issues a second license.
+    return res.json({ status: true, duplicate: true });
+  }
+  const paymentId = Number(insert.lastInsertRowid);
+
+  let verified;
+  try {
+    verified = await verifyPaystackReference(reference);
+  } catch (err) {
+    markPaystackPayment(paymentId, 'VERIFY_FAILED', 'VERIFY_FAILED', null, email);
+    console.error('[paystack] verification failed:', err.message);
+    return res.json({ status: true, recorded: 'VERIFY_FAILED' });
+  }
+
+  const verifiedEmail = text(verified.customer?.email || verified.customer_email, 254).toLowerCase() || null;
+  const verifiedAmount = Number(verified.amount);
+  const verifiedCurrency = text(verified.currency, 8).toUpperCase();
+  const verifiedReference = text(verified.reference, 200);
+  if (verified.status !== 'success') {
+    markPaystackPayment(paymentId, 'REVIEW', 'PAYMENT_NOT_SUCCESSFUL', verified, verifiedEmail);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  if (verifiedReference && verifiedReference !== reference) {
+    markPaystackPayment(paymentId, 'REVIEW', 'REFERENCE_MISMATCH', verified, verifiedEmail);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  if (verifiedCurrency !== config.PAYSTACK.CURRENCY) {
+    markPaystackPayment(paymentId, 'REVIEW', 'CURRENCY_MISMATCH', verified, verifiedEmail);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  const planId = paystackPlanForAmount(verifiedAmount, verifiedCurrency, verified.metadata);
+  if (!planId) {
+    markPaystackPayment(paymentId, 'REVIEW', 'AMOUNT_MISMATCH', verified, verifiedEmail);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  if (!verifiedEmail) {
+    markPaystackPayment(paymentId, 'REVIEW', 'UNKNOWN_EMAIL', verified, null);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  const user = db
+    .prepare(`SELECT * FROM users WHERE email = ? AND role = 'user'`)
+    .get(verifiedEmail);
+  if (!user) {
+    markPaystackPayment(paymentId, 'REVIEW', 'UNKNOWN_EMAIL', verified, verifiedEmail);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  if (user.status === 'LOCKED_SUSPENDED') {
+    markPaystackPayment(paymentId, 'REVIEW', 'ACCOUNT_LOCKED', verified, user.email);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  const existing = getLicenseForUser(user.id);
+  if (user.status === 'ACTIVE_UNLOCKED' && existing && ['ACTIVE', 'READY_TO_ACTIVATE'].includes(existing.status)) {
+    markPaystackPayment(paymentId, 'REVIEW', 'ALREADY_ACTIVE', verified, user.email);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+
+  const plan = config.PLANS[planId];
+  const now = nowIso();
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.prepare(
+      `UPDATE users SET
+        status = 'ACTIVE_UNLOCKED', plan = ?, payment_method = 'Paystack',
+        payment_ref = ?, payment_submitted_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(planId, reference, now, now, user.id);
+    db.prepare(
+      `UPDATE licenses SET status = 'REVOKED' WHERE user_id = ? AND status != 'REVOKED'`
+    ).run(user.id);
+    const issued = issueLicense({
+      userId: user.id,
+      durationDays: plan.durationDays,
+      maxDevices: 1,
+      createdBy: 'paystack',
+      notes: `Paystack ${reference}`,
+    });
+    db.prepare(
+      `UPDATE paystack_payments
+       SET status = 'ACTIVATED', plan = ?, user_id = ?, email = ?, amount = ?, currency = ?,
+           reason = NULL, verified_json = ?, processed_at = ?
+       WHERE id = ?`
+    ).run(planId, user.id, user.email, verifiedAmount, verifiedCurrency, JSON.stringify(verified), now, paymentId);
+    logAction({
+      actorEmail: 'paystack',
+      action: 'PAYSTACK_PAYMENT_ACTIVATED',
+      targetEmail: user.email,
+      details: `ref ${reference} · ${plan.name} · ${paystackMoney(verifiedAmount, verifiedCurrency)} · license ending ${issued.key.slice(-4)}`,
+    });
+    logAction({
+      actorEmail: 'paystack',
+      action: 'LICENSE_GENERATED',
+      targetEmail: user.email,
+      details: `Paystack ref ${reference}; ${plan.durationDays === 0 ? 'Lifetime' : `${plan.durationDays} days`}; key ending ${issued.key.slice(-4)}`,
+    });
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch {}
+    console.error('[paystack] activation failed:', err.message);
+    markPaystackPayment(paymentId, 'REVIEW', 'PROCESSING_ERROR', verified, user.email);
+    return res.json({ status: true, recorded: 'REVIEW' });
+  }
+  return res.json({ status: true, activated: true });
 }
 
 /* ------------------------------------------------------------------ */
@@ -795,6 +1018,54 @@ app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
     totalDownloads,
     pendingResets,
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin: Paystack payment attention queue                             */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/admin/paystack-payments', requireUser, requireAdmin, (req, res) => {
+  const status = text(req.query.status, 40).toUpperCase();
+  let rows = db
+    .prepare(
+      `SELECT p.*, u.email AS user_email
+       FROM paystack_payments p LEFT JOIN users u ON u.id = p.user_id
+       ORDER BY p.id DESC LIMIT 500`
+    )
+    .all();
+  if (status) rows = rows.filter((row) => row.status === status);
+  res.json({
+    payments: rows.map((row) => ({
+      id: row.id,
+      reference: row.reference,
+      status: row.status,
+      email: row.email,
+      userEmail: row.user_email,
+      amount: row.amount,
+      currency: row.currency,
+      plan: row.plan,
+      planName: row.plan && hasOwn(config.PLANS, row.plan) ? config.PLANS[row.plan].name : null,
+      reason: row.reason,
+      createdAt: row.created_at,
+      processedAt: row.processed_at,
+    })),
+  });
+});
+
+app.post('/api/admin/paystack-payments/:id/review', requireUser, requireAdmin, (req, res) => {
+  const payment = db.prepare('SELECT * FROM paystack_payments WHERE id = ?').get(Number(req.params.id));
+  if (!payment) return res.status(404).json({ error: 'NOT_FOUND', message: 'Paystack payment not found.' });
+  if (!['REVIEW', 'VERIFY_FAILED'].includes(payment.status)) {
+    return res.status(409).json({ error: 'NOT_REVIEWABLE', message: 'This payment is not waiting for review.' });
+  }
+  db.prepare(`UPDATE paystack_payments SET status = 'REVIEWED', processed_at = ? WHERE id = ?`).run(nowIso(), payment.id);
+  logAction({
+    actorEmail: req.user.email,
+    action: 'PAYSTACK_PAYMENT_REVIEWED',
+    targetEmail: payment.email,
+    details: `Paystack ref ${payment.reference} marked reviewed (${payment.reason || 'manual review'})`,
+  });
+  res.json({ ok: true, id: payment.id, status: 'REVIEWED' });
 });
 
 /* ------------------------------------------------------------------ */

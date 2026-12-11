@@ -136,13 +136,78 @@ const PAYMENT_METHODS = {
     address: process.env.WALLET_USDT_ERC20 || 'SET_WALLET_USDT_ERC20_IN_ENV',
     hint: 'ERC20 transfers require ETH for gas. Confirm the network before sending.',
   },
-  bank: {
+};
+
+// Optional legacy fallback. Empty means the bank panel is hidden entirely.
+const bankInstructions = String(process.env.BANK_INSTRUCTIONS || '').trim();
+if (bankInstructions) {
+  PAYMENT_METHODS.bank = {
     id: 'bank',
     label: 'Bank transfer',
-    network: 'SWIFT / Local',
-    address: process.env.BANK_INSTRUCTIONS || 'Request bank details from support@autopips.ai',
-    hint: 'Include your account email in the transfer reference.',
-  },
+    network: 'Bank transfer',
+    address: bankInstructions,
+    hint: 'Use your registered email as the transfer reference, then submit the bank reference and receipt below.',
+  };
+}
+
+const DEFAULT_PAYSTACK_LINK = 'https://paystack.com/buy/autopips-scalper-v25-yepbam';
+
+function parsePaystackPlanPrices() {
+  const defaults = Object.fromEntries(
+    Object.values(PLANS).map((plan) => [plan.id, Math.round(plan.price * 100)])
+  );
+  const raw = process.env.PAYSTACK_PLAN_PRICES;
+  if (!raw) return defaults;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('PAYSTACK_PLAN_PRICES must be valid JSON, for example {"basic":4900,"pro":11900,"lifetime":29900}.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('PAYSTACK_PLAN_PRICES must be a JSON object keyed by plan id.');
+  }
+  const unknown = Object.keys(parsed).filter((key) => !Object.prototype.hasOwnProperty.call(PLANS, key));
+  if (unknown.length) {
+    throw new Error(`PAYSTACK_PLAN_PRICES contains unknown plan id(s): ${unknown.join(', ')}`);
+  }
+  for (const plan of Object.values(PLANS)) {
+    const amount = parsed[plan.id];
+    if (!Number.isInteger(amount) || amount <= 0) {
+      throw new Error(`PAYSTACK_PLAN_PRICES.${plan.id} must be a positive integer in the currency's smallest unit.`);
+    }
+  }
+  return parsed;
+}
+
+function paystackLink() {
+  const link = String(process.env.PAYSTACK_PAYMENT_LINK || DEFAULT_PAYSTACK_LINK).trim();
+  if (!link) return '';
+  try {
+    const url = new URL(link);
+    if (url.protocol !== 'https:') {
+      console.warn('[config] PAYSTACK_PAYMENT_LINK must use https; Paystack checkout is disabled.');
+      return '';
+    }
+    return url.toString();
+  } catch {
+    console.warn('[config] PAYSTACK_PAYMENT_LINK is not a valid URL; Paystack checkout is disabled.');
+    return '';
+  }
+}
+
+const paystackSecretKey = String(process.env.PAYSTACK_SECRET_KEY || '').trim();
+const paystackCurrency = String(process.env.PAYSTACK_CURRENCY || 'USD').trim().toUpperCase();
+if (!/^[A-Z]{3}$/.test(paystackCurrency)) {
+  throw new Error('PAYSTACK_CURRENCY must be a three-letter ISO currency code such as USD.');
+}
+const PAYSTACK = {
+  SECRET_KEY: paystackSecretKey,
+  PAYMENT_LINK: paystackLink(),
+  CURRENCY: paystackCurrency,
+  PLAN_PRICES: parsePaystackPlanPrices(),
+  VERIFY_BASE_URL: String(process.env.PAYSTACK_VERIFY_BASE_URL || 'https://api.paystack.co').replace(/\/$/, ''),
+  ENABLED: Boolean(paystackSecretKey && paystackLink()),
 };
 
 const config = {
@@ -162,6 +227,7 @@ const config = {
   APP_SECRET: appSecret,
   PLANS,
   PAYMENT_METHODS,
+  PAYSTACK,
   SUPPORT_EMAIL: process.env.SUPPORT_EMAIL || 'support@autopips.ai',
   BRAND: {
     name: 'AUTO PIPS AI BOT',
@@ -180,6 +246,14 @@ if (!config.IS_PROD && !process.env.NODE_ENV) {
 }
 if (!config.WALLETS_CONFIGURED) {
   console.warn('[config] Payment wallet addresses are not configured. Set WALLET_USDT_TRC20 / WALLET_USDT_ERC20 in .env.');
+}
+if (!config.PAYSTACK.SECRET_KEY) {
+  console.warn('[config] PAYSTACK_SECRET_KEY is not set. Paystack checkout and webhook verification are disabled.');
+} else if (!/^sk_(test|live)_/.test(config.PAYSTACK.SECRET_KEY)) {
+  console.warn('[config] PAYSTACK_SECRET_KEY does not look like a Paystack secret key (expected sk_test_... or sk_live_...).');
+}
+if (!config.PAYSTACK.PAYMENT_LINK) {
+  console.warn('[config] PAYSTACK_PAYMENT_LINK is not configured. The Paystack button is hidden.');
 }
 
 module.exports = config;

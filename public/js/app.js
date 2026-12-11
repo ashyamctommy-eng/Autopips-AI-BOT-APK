@@ -23,7 +23,7 @@
       badge: 'Payment required',
       title: 'Incomplete Payment',
       message:
-        'Complete your payment below and submit your transaction reference to unlock your APK and License Key.',
+        'Complete payment with Paystack or submit a manual transaction reference to unlock your APK and License Key.',
     },
     UNDER_REVIEW: {
       tone: 'blue',
@@ -45,7 +45,7 @@
       badge: 'Suspended',
       title: 'Access Locked',
       message:
-        'Your account has been locked by the administrator due to an incomplete payment or expired plan. Contact support to restore access.',
+        'Your account has been locked by the administrator due to an incomplete payment or expired plan. Complete a Paystack payment or contact support to restore access.',
     },
   };
 
@@ -251,6 +251,16 @@
         btn.classList.toggle('active', btn.dataset.method === state.payMethod);
       });
       updateWalletBox();
+      return;
+    }
+    if (action === 'select-bank-method') {
+      state.payMethod = 'bank';
+      document.querySelectorAll('[data-action="select-method"]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.method === 'bank');
+      });
+      updateWalletBox();
+      const form = $('#paymentForm');
+      if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
   }
@@ -648,21 +658,50 @@
     const method = methods.find((m) => m.id === state.payMethod) || methods[0];
     const plan = plans.find((p) => p.id === state.selectedPlan) || plans[1] || plans[0];
     const locked = user.status === 'LOCKED_SUSPENDED';
+    const paystack = state.config.paystack || {};
+    const paystackEnabled = Boolean(paystack.enabled && paystack.link);
+    const bankMethod = methods.find((m) => m.id === 'bank');
 
     panel.innerHTML = `
       <div class="card">
         ${cardHead(
           'card',
           locked ? 'Restore access' : 'Payment & subscription',
-          locked ? 'Submit a new proof to request reactivation' : 'Complete payment, then submit your proof',
+          locked ? 'Pay with Paystack or submit a new proof' : 'Pay with Paystack or submit a manual proof',
           '<span class="badge badge-amber"><span class="dot"></span>Action required</span>',
           'amber'
         )}
         <div class="card-body">
-          ${locked ? `<div class="notice red" style="margin-bottom:15px">${icon('lock')}<span>Your account is locked. Submit a new payment proof below so the administrator can restore access.</span></div>` : ''}
+          ${locked ? `<div class="notice red" style="margin-bottom:15px">${icon('lock')}<span>Your account is locked. Complete a Paystack payment or submit a new manual proof to request reactivation.</span></div>` : ''}
           ${state.showPaymentForm ? `<div class="notice blue" style="margin-bottom:15px">${icon('upload')}<span>Submitting a new proof replaces your current verification request.</span></div>` : ''}
+          ${paystackEnabled
+            ? `<div class="paystack-card">
+                <div class="paystack-top">
+                  <span class="paystack-brand">${icon('card')} PAYSTACK</span>
+                  <span class="pill pill-blue">${icon('zap')} Automated</span>
+                </div>
+                <h3>Pay with Paystack</h3>
+                <p>Use the same email you registered with, <b>${e(user.email)}</b>, so your payment can be matched automatically.</p>
+                <a class="btn paystack-btn btn-lg full" href="${e(paystack.link)}" target="_blank" rel="noopener">
+                  ${icon('card')} Pay with Paystack ${icon('external')}
+                </a>
+                <p class="paystack-note">${icon('shield-check')} The amount on the Paystack page determines the plan. Your account unlocks automatically after Paystack confirms the payment.</p>
+              </div>
+              <div class="pay-divider"><span>or submit a manual transfer</span></div>`
+            : `<div class="notice amber" style="margin-bottom:15px">${icon('alert')}<span>Automated Paystack checkout is temporarily unavailable. Use the manual transfer fallback below.</span></div>`}
+          ${bankMethod
+            ? `<details class="bank-fallback" ${state.payMethod === 'bank' ? 'open' : ''}>
+                <summary>${icon('card')} Prefer bank transfer?</summary>
+                <div class="bank-body">
+                  <p>Transfer the plan amount using the account below, then submit the bank reference and receipt in the form. Use your registered email as the reference.</p>
+                  <div class="bank-account">${e(bankMethod.address)}</div>
+                  <div class="bank-amount">Amount due <b id="bankAmount">$${plan.price}.00</b> ${e(plan.currency || 'USD')}</div>
+                  <button class="btn btn-ghost btn-sm full" type="button" data-action="select-bank-method">${icon('card')} Use bank transfer</button>
+                </div>
+              </details>`
+            : ''}
           <form id="paymentForm" novalidate>
-            <div class="label">Select plan</div>
+            <div class="label">Manual payment · select plan</div>
             <div class="plan-grid" style="margin-bottom:16px">
               ${plans
                 .map(
@@ -749,6 +788,8 @@
     const plan = state.config.plans.find((p) => p.id === state.selectedPlan);
     const el = $('#paySummaryAmount');
     if (el && plan) el.textContent = `$${plan.price}.00`;
+    const bankEl = $('#bankAmount');
+    if (bankEl && plan) bankEl.textContent = `$${plan.price}.00`;
   }
 
   function updateReceiptZone(file) {

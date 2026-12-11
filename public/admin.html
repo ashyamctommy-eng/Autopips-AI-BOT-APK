@@ -54,6 +54,9 @@
         <button type="button" data-tab="apk">
           <svg><use href="/icons.svg#i-android"></use></svg><span>APK manager</span>
         </button>
+        <button type="button" data-tab="paystack">
+          <svg><use href="/icons.svg#i-card"></use></svg><span>Paystack</span><span class="nav-count" id="navPaystack">0</span>
+        </button>
         <button type="button" data-tab="logs">
           <svg><use href="/icons.svg#i-scroll"></use></svg><span>Activity log</span>
         </button>
@@ -349,6 +352,46 @@
               </thead>
               <tbody id="apkVersions">
                 <tr><td colspan="6" class="table-empty">Loading builds…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Paystack -->
+      <section class="tab-panel" id="tab-paystack">
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2>Paystack payments</h2>
+              <p id="paystackSummary">Loading payments…</p>
+            </div>
+            <div class="head-right">
+              <select class="select" id="paystackStatus" aria-label="Filter Paystack payments">
+                <option value="">All payments</option>
+                <option value="ACTIVATED">Activated</option>
+                <option value="REVIEW">Needs review</option>
+                <option value="VERIFY_FAILED">Verification failed</option>
+                <option value="REVIEWED">Reviewed</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Received</th>
+                  <th>Customer</th>
+                  <th>Reference</th>
+                  <th>Amount</th>
+                  <th>Plan</th>
+                  <th>Status</th>
+                  <th>Reason</th>
+                  <th style="text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="paystackRows">
+                <tr><td colspan="8" class="table-empty">Loading Paystack payments…</td></tr>
               </tbody>
             </table>
           </div>

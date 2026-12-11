@@ -11,6 +11,7 @@
     licenses: [],
     versions: [],
     downloads: [],
+    paystack: [],
     logs: [],
     tab: 'subscribers',
   };
@@ -21,6 +22,7 @@
     subscribers: ['Subscriber control', 'Approve payments, unlock access and manage licenses.'],
     vault: ['License vault', 'Issue, activate, reset and revoke subscriber keys.'],
     apk: ['APK manager', 'Publish private builds and audit gated downloads.'],
+    paystack: ['Paystack payments', 'Automated card payments, review queue and activation status.'],
     logs: ['Audit trail', 'Every access change, license event and APK action.'],
   };
 
@@ -61,12 +63,13 @@
 
   async function loadAll(silent) {
     try {
-      const [stats, users, licenses, apk, downloads, logs] = await Promise.all([
+      const [stats, users, licenses, apk, downloads, paystack, logs] = await Promise.all([
         api('/api/admin/stats'),
         api('/api/admin/users'),
         api('/api/admin/licenses'),
         api('/api/admin/apk'),
         api('/api/admin/downloads?limit=100'),
+        api('/api/admin/paystack-payments'),
         api('/api/admin/logs?limit=200'),
       ]);
       state.stats = stats;
@@ -74,6 +77,7 @@
       state.licenses = licenses.licenses;
       state.versions = apk.versions;
       state.downloads = downloads.downloads;
+      state.paystack = paystack.payments;
       state.logs = logs.logs;
       renderAll();
       if (!silent) toast('Command center refreshed.', 'success');
@@ -108,6 +112,7 @@
     $('#licenseSearch').addEventListener('input', window.APIPS.debounce(renderLicenses, 180));
     $('#licenseStatus').addEventListener('change', renderLicenses);
     $('#logSearch').addEventListener('input', window.APIPS.debounce(renderLogs, 180));
+    $('#paystackStatus').addEventListener('change', renderPaystack);
 
     $('#generateForm').addEventListener('submit', handleGenerate);
     $('#bulkForm').addEventListener('submit', handleBulkGenerate);
@@ -167,6 +172,9 @@
 
     const editApk = event.target.closest('[data-edit-apk]');
     if (editApk) return openApkEditModal(Number(editApk.dataset.editApk));
+
+    const reviewPaystack = event.target.closest('[data-paystack-review]');
+    if (reviewPaystack) return markPaystackReviewed(Number(reviewPaystack.dataset.paystackReview));
   }
 
   /* ------------------------------------------------------------ render */
@@ -177,10 +185,12 @@
     renderLicenses();
     renderVersions();
     renderDownloads();
+    renderPaystack();
     renderLogs();
     renderUserSelect();
     $('#navSubscribers').textContent = state.stats ? state.stats.totalSubscribers : state.users.length;
     $('#navLicenses').textContent = state.licenses.length;
+    $('#navPaystack').textContent = state.paystack.filter((p) => ['REVIEW', 'VERIFY_FAILED'].includes(p.status)).length;
   }
 
   function renderKpis() {
@@ -415,6 +425,76 @@
     if (a.includes('UNLOCKED') || a.includes('ACTIVATED') || a.includes('VERIFIED')) return 'good';
     if (a.includes('RESET') || a.includes('REQUESTED')) return 'warn';
     return 'info';
+  }
+
+  function paystackStatusBadge(status) {
+    const map = {
+      ACTIVATED: ['badge-emerald', 'Activated'],
+      REVIEW: ['badge-amber', 'Needs review'],
+      VERIFY_FAILED: ['badge-red', 'Verify failed'],
+      REVIEWED: ['badge-slate', 'Reviewed'],
+      PENDING: ['badge-blue', 'Processing'],
+    };
+    const [cls, label] = map[status] || ['badge-slate', status || 'Unknown'];
+    return `<span class="badge ${cls}"><span class="dot"></span>${label}</span>`;
+  }
+
+  function renderPaystack() {
+    const status = $('#paystackStatus') ? $('#paystackStatus').value : '';
+    const rows = state.paystack.filter((p) => !status || p.status === status);
+    const summary = $('#paystackSummary');
+    if (summary) {
+      const review = state.paystack.filter((p) => ['REVIEW', 'VERIFY_FAILED'].includes(p.status)).length;
+      summary.textContent = `${state.paystack.length} payment${state.paystack.length === 1 ? '' : 's'} · ${review} needing attention · showing ${rows.length}`;
+    }
+    const tbody = $('#paystackRows');
+    if (!tbody) return;
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="8" class="table-empty">${icon('card')}<div>No Paystack payments match this view.</div></td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows
+      .map((payment) => {
+        const amount = Number.isFinite(Number(payment.amount))
+          ? `${e(payment.currency || '')} ${(Number(payment.amount) / 100).toFixed(2)}`
+          : '—';
+        const reason = payment.reason
+          ? `<span class="muted-cell">${e(String(payment.reason).replace(/_/g, ' '))}</span>`
+          : '<span class="muted-cell">—</span>';
+        const action = ['REVIEW', 'VERIFY_FAILED'].includes(payment.status)
+          ? `<button class="btn btn-ghost btn-xs" type="button" data-paystack-review="${payment.id}">Mark reviewed</button>`
+          : payment.status === 'ACTIVATED'
+            ? '<span class="muted-cell">License issued</span>'
+            : '';
+        return `
+          <tr>
+            <td data-label="Received" class="muted-cell">${e(window.APIPS.fmtDateTime(payment.createdAt))}</td>
+            <td data-label="Customer"><div class="cell-main">${e(payment.email || payment.userEmail || '—')}</div><div class="cell-sub">${payment.userEmail && payment.email && payment.userEmail !== payment.email ? `Account: ${e(payment.userEmail)}` : ''}</div></td>
+            <td data-label="Reference"><span class="cell-key">${e(payment.reference)}</span></td>
+            <td data-label="Amount">${amount}</td>
+            <td data-label="Plan">${e(payment.planName || payment.plan || '—')}</td>
+            <td data-label="Status">${paystackStatusBadge(payment.status)}</td>
+            <td data-label="Reason">${reason}</td>
+            <td data-label="Action" class="cell-actions">${action}</td>
+          </tr>`;
+      })
+      .join('');
+  }
+
+  async function markPaystackReviewed(id) {
+    const ok = await window.APIPS.confirm({
+      title: 'Mark Paystack payment reviewed?',
+      message: 'This only clears the review flag. It does not unlock the subscriber or issue a license.',
+      confirmLabel: 'Mark reviewed',
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/admin/paystack-payments/${id}/review`, { method: 'POST', body: {} });
+      await loadAll(true);
+      toast('Paystack payment marked reviewed.', 'success');
+    } catch (err) {
+      toast(err.message || 'Could not update the payment.', 'error');
+    }
   }
 
   function renderLogs() {

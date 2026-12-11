@@ -11,6 +11,7 @@
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const { DatabaseSync } = require('node:sqlite');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -29,6 +30,13 @@ const ADMIN_PASSWORD = process.env.SMOKE_ADMIN_PASSWORD || `Test-${crypto.random
 const APP_SECRET = process.env.SMOKE_APP_SECRET || crypto.randomBytes(48).toString('hex');
 const USER_EMAIL = process.env.SMOKE_USER_EMAIL || `trader-${Date.now()}@example.com`;
 const USER_PASSWORD = process.env.SMOKE_USER_PASSWORD || `Trader-${crypto.randomBytes(8).toString('base64url')}`;
+const PAYSTACK_SECRET = process.env.SMOKE_PAYSTACK_SECRET_KEY || `sk_test_${crypto.randomBytes(18).toString('hex')}`;
+const PAYSTACK_LINK = 'https://paystack.com/buy/smoke-test';
+const PAYSTACK_CURRENCY = 'USD';
+const PAYSTACK_PRICES = { basic: 4900, pro: 11900, lifetime: 29900 };
+const PAYSTACK_TESTS = !process.env.SMOKE_SKIP_PAYSTACK && (!EXTERNAL || Boolean(process.env.SMOKE_PAYSTACK_SECRET_KEY));
+const verifyMap = new Map();
+let verifyServer = null;
 
 let passed = 0;
 let server;
@@ -85,6 +93,43 @@ async function waitForServer() {
   throw new Error('Server did not become ready in time.');
 }
 
+function startVerifyMock() {
+  return new Promise((resolve) => {
+    verifyServer = http.createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const match = url.pathname.match(/^\/transaction\/verify\/(.+)$/);
+      if (!match) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: false, message: 'not found' }));
+        return;
+      }
+      const reference = decodeURIComponent(match[1]);
+      const data = verifyMap.get(reference);
+      if (!data) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: false, message: 'transaction not found' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: true, data: { ...data, reference } }));
+    });
+    verifyServer.listen(0, '127.0.0.1', () => resolve(verifyServer.address().port));
+  });
+}
+
+function signPaystack(rawBody) {
+  return crypto.createHmac('sha512', PAYSTACK_SECRET).update(rawBody).digest('hex');
+}
+
+async function postWebhook(rawBody, signature) {
+  const headers = { 'Content-Type': 'application/json', 'x-paystack-signature': signature || signPaystack(rawBody) };
+  const res = await fetch(`${BASE}/api/v1/payments/paystack/webhook`, { method: 'POST', headers, body: rawBody });
+  const textBody = await res.text();
+  let data = null;
+  try { data = textBody ? JSON.parse(textBody) : null; } catch {}
+  return { status: res.status, data };
+}
+
 async function main() {
   console.log(`AUTO PIPS portal — end-to-end smoke test${EXTERNAL ? ` against ${BASE}` : ''}\n`);
 
@@ -94,6 +139,12 @@ async function main() {
   );
   const testApkPath = path.join(TMP, 'AUTO-PIPS-AI-BOT-v9.9.9.apk');
   fs.writeFileSync(testApkPath, Buffer.concat([Buffer.from('PK\u0003\u0004'), Buffer.alloc(4096, 0x41)]));
+
+  let paystackVerifyBase = process.env.SMOKE_PAYSTACK_VERIFY_URL || '';
+  if (!EXTERNAL) {
+    const port = await startVerifyMock();
+    paystackVerifyBase = `http://127.0.0.1:${port}`;
+  }
 
   if (!EXTERNAL) {
     server = spawn(process.execPath, ['server.js'], {
@@ -108,6 +159,11 @@ async function main() {
         APP_SECRET,
         ADMIN_EMAIL,
         ADMIN_PASSWORD,
+        PAYSTACK_SECRET_KEY: PAYSTACK_SECRET,
+        PAYSTACK_PAYMENT_LINK: PAYSTACK_LINK,
+        PAYSTACK_CURRENCY,
+        PAYSTACK_PLAN_PRICES: JSON.stringify(PAYSTACK_PRICES),
+        PAYSTACK_VERIFY_BASE_URL: paystackVerifyBase,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -129,7 +185,8 @@ async function main() {
 
     const publicClient = makeClient();
     const config = await publicClient.request('/api/config');
-    check('public config exposes 3 plans and payment methods', config.data.plans.length === 3 && config.data.paymentMethods.length === 3);
+    check('public config exposes 3 plans and 2 manual payment methods', config.data.plans.length === 3 && config.data.paymentMethods.length === 2);
+    check('public config exposes the Paystack checkout link', config.data.paystack.enabled === true && config.data.paystack.link === PAYSTACK_LINK);
 
     /* ---------------- subscriber registration ---------------- */
     const user = makeClient();
@@ -313,6 +370,77 @@ async function main() {
         new Set(bulk.data.created.map((item) => item.key)).size === 3
     );
 
+    /* ---------------- Paystack webhook ---------------- */
+    if (PAYSTACK_TESTS) {
+      const paystackUser = makeClient();
+      const psEmail = `paystack-${Date.now()}@example.com`;
+      await paystackUser.request('/api/auth/register', {
+        method: 'POST',
+        body: { email: psEmail, password: USER_PASSWORD },
+      });
+      const psRef = `PSK-${Date.now()}-OK`;
+      verifyMap.set(psRef, {
+        status: 'success',
+        amount: 11900,
+        currency: 'USD',
+        customer: { email: psEmail.toUpperCase() },
+        metadata: { source: 'smoke-test' },
+      });
+      const rawSuccess = JSON.stringify({
+        event: 'charge.success',
+        data: { reference: psRef, amount: 11900, currency: 'USD', customer: { email: psEmail }, status: 'success' },
+      });
+      const successHook = await postWebhook(rawSuccess);
+      check('Paystack webhook accepts a valid signature', successHook.status === 200 && successHook.data && successHook.data.activated === true);
+      const psMe = await paystackUser.request('/api/me');
+      check('Paystack payment unlocks the matched subscriber', psMe.data.user.status === 'ACTIVE_UNLOCKED');
+      check('Paystack payment issues a Pro license', psMe.data.user.license && psMe.data.user.license.status === 'READY_TO_ACTIVATE' && psMe.data.user.license.durationDays === 90);
+      const psLicenses = await admin.request(`/api/admin/licenses?q=${encodeURIComponent(psEmail)}`);
+      check('Paystack payment created exactly one license', psLicenses.data.licenses.length === 1);
+      const psPayments = await admin.request('/api/admin/paystack-payments');
+      const psRow = psPayments.data.payments.find((p) => p.reference === psRef);
+      check('Paystack payment is recorded as activated', psRow && psRow.status === 'ACTIVATED' && psRow.plan === 'pro');
+
+      const replay = await postWebhook(rawSuccess);
+      check('replayed Paystack event returns 200', replay.status === 200);
+      const psLicensesAfterReplay = await admin.request(`/api/admin/licenses?q=${encodeURIComponent(psEmail)}`);
+      check('replayed Paystack event does not double-issue', psLicensesAfterReplay.data.licenses.length === 1);
+
+      const badSigUser = makeClient();
+      const badSigEmail = `paystack-badsig-${Date.now()}@example.com`;
+      await badSigUser.request('/api/auth/register', { method: 'POST', body: { email: badSigEmail, password: USER_PASSWORD } });
+      const badSigRef = `PSK-${Date.now()}-BADSIG`;
+      verifyMap.set(badSigRef, { status: 'success', amount: 11900, currency: 'USD', customer: { email: badSigEmail } });
+      const badSigRaw = JSON.stringify({ event: 'charge.success', data: { reference: badSigRef } });
+      const badSig = await postWebhook(badSigRaw, 'deadbeef');
+      check('Paystack webhook rejects a bad signature', badSig.status === 401);
+      const badSigMe = await badSigUser.request('/api/me');
+      check('bad signature does not unlock the subscriber', badSigMe.data.user.status === 'PENDING_PAYMENT');
+
+      const amountUser = makeClient();
+      const amountEmail = `paystack-amount-${Date.now()}@example.com`;
+      await amountUser.request('/api/auth/register', { method: 'POST', body: { email: amountEmail, password: USER_PASSWORD } });
+      const amountRef = `PSK-${Date.now()}-AMOUNT`;
+      verifyMap.set(amountRef, { status: 'success', amount: 10000, currency: 'USD', customer: { email: amountEmail } });
+      const amountRaw = JSON.stringify({ event: 'charge.success', data: { reference: amountRef } });
+      const amountHook = await postWebhook(amountRaw);
+      check('Paystack wrong-amount event is recorded for review', amountHook.status === 200);
+      const amountMe = await amountUser.request('/api/me');
+      check('wrong amount does not unlock the subscriber', amountMe.data.user.status === 'PENDING_PAYMENT');
+      const afterAmount = await admin.request('/api/admin/paystack-payments');
+      const amountRow = afterAmount.data.payments.find((p) => p.reference === amountRef);
+      check('wrong amount is queued with AMOUNT_MISMATCH', amountRow && amountRow.status === 'REVIEW' && amountRow.reason === 'AMOUNT_MISMATCH');
+
+      const unknownRef = `PSK-${Date.now()}-UNKNOWN`;
+      verifyMap.set(unknownRef, { status: 'success', amount: 11900, currency: 'USD', customer: { email: 'nobody@example.com' } });
+      const unknownRaw = JSON.stringify({ event: 'charge.success', data: { reference: unknownRef } });
+      const unknownHook = await postWebhook(unknownRaw);
+      check('Paystack unknown-email event is accepted', unknownHook.status === 200);
+      const afterUnknown = await admin.request('/api/admin/paystack-payments');
+      const unknownRow = afterUnknown.data.payments.find((p) => p.reference === unknownRef);
+      check('unknown email is queued with UNKNOWN_EMAIL', unknownRow && unknownRow.status === 'REVIEW' && unknownRow.reason === 'UNKNOWN_EMAIL');
+    }
+
     /* ---------------- expiry and renewal ---------------- */
     const user2 = makeClient();
     const relogin = await user2.request('/api/auth/login', {
@@ -395,6 +523,9 @@ async function main() {
     if (server) {
       server.kill('SIGTERM');
       await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+    if (verifyServer) {
+      await new Promise((resolve) => verifyServer.close(resolve));
     }
     fs.rmSync(TMP, { recursive: true, force: true });
   }

@@ -102,12 +102,31 @@ db.exec(`
     resolved_by TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS paystack_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reference TEXT NOT NULL UNIQUE,
+    event TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    email TEXT,
+    amount INTEGER,
+    currency TEXT,
+    plan TEXT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reason TEXT,
+    payload_json TEXT,
+    verified_json TEXT,
+    created_at TEXT NOT NULL,
+    processed_at TEXT
+  );
+
   CREATE INDEX IF NOT EXISTS idx_licenses_user ON licenses(user_id);
   CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_logs_created ON action_logs(created_at);
   CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id);
   CREATE INDEX IF NOT EXISTS idx_reset_requests_status ON device_reset_requests(status);
+  CREATE INDEX IF NOT EXISTS idx_paystack_status ON paystack_payments(status);
+  CREATE INDEX IF NOT EXISTS idx_paystack_email ON paystack_payments(email);
 `);
 
 function nowIso() {
