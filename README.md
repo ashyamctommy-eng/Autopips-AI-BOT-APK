@@ -19,6 +19,7 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 ## Contents
 
 - [Overview](#overview)
+- [What it costs](#what-it-costs)
 - [Screenshots](#screenshots)
 - [Architecture](#architecture)
 - [Status model](#status-model)
@@ -29,6 +30,7 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 - [Run it locally](#run-it-locally)
 - [Deploy to Railway](#deploy-to-railway)
 - [Environment variables](#environment-variables)
+- [VPS one-command installer](#vps-one-command-installer)
 - [Moving to a VPS after the trial](#moving-to-a-vps-after-the-trial)
 - [Test](#test)
 - [Project structure](#project-structure)
@@ -48,6 +50,23 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 | **Android gateway** | Public JSON verification endpoint with account, expiry, revocation, and HWID checks |
 | **Private distribution** | APK files live outside the static web root and stream only through an authenticated, status-gated route |
 | **Deployment** | Railway-ready Dockerfile, `/data` volume convention, health checks, and a VPS runbook with Caddy and systemd |
+
+---
+
+## What it costs
+
+The software and installer are free to run. The hosting is not.
+
+| Item | Typical cost | Notes |
+| --- | --- | --- |
+| Railway trial | **$5 credit, temporary** | Enough for a small service and volume for a short trial, but it is not a permanent free plan. |
+| Small VPS | **$4–10 / month** | 1 vCPU, 1 GB RAM, 10 GB SSD is enough for this SQLite-backed portal. |
+| Domain | **$10–15 / year** | Optional. `--domain none` uses a free `<public-ip>.sslip.io` hostname with real Let's Encrypt HTTPS. |
+| TLS certificate | **Free** | Caddy obtains and renews Let's Encrypt certificates automatically. |
+| ntfy | **Free** | Self-hosted on the VPS; optional `--with-ntfy` flag. |
+| Payment rails | Your provider's fees | USDT network fees or bank fees are separate. |
+
+> **In plain terms:** Railway gets you online for month one with the trial credit. After that, a $5–10/month VPS is the cheaper long-term home. The installer automates the VPS setup; you only need a server, a DNS record if you want a custom domain, and the one command.
 
 ---
 
@@ -95,7 +114,7 @@ flowchart LR
     R --> RCPT
 ```
 
-**One volume, one writer.** The database and both private file directories live under the same persistent mount. On Railway that mount is `/data`; on the VPS it is `/opt/autopips/data`. SQLite is a single-file database, so run **one replica only**. Do not scale this service horizontally or run Railway and the VPS against separate copies of the same database at the same time.
+**One volume, one writer.** The database and both private file directories live under the same persistent mount. On Railway that mount is `/data`; on the VPS it is `/var/lib/autopips` (`data/` for SQLite, `storage/` for APKs and receipts). SQLite is a single-file database, so run **one replica only**. Do not scale this service horizontally or run Railway and the VPS against separate copies of the same database at the same time.
 
 The container entrypoint starts as root only long enough to create `/data/storage/apk`, `/data/storage/receipts`, and fix ownership, then drops to the unprivileged `node` user before `server.js` starts.
 
@@ -456,8 +475,8 @@ Every runtime setting is optional in development unless marked required for prod
 | `APP_SECRET` | Yes | **Yes** | `<64-hex-random-string>` | `<same-secret-as-railway>` | HMAC pepper and AES key material. Changing it makes existing license keys unreadable. |
 | `ADMIN_EMAIL` | Yes | No | `<admin-email>` | `<same-admin-email>` | Administrator login. Changing it creates a second admin, not a rename. |
 | `ADMIN_PASSWORD` | Yes | **Yes** | `<strong-unique-password>` | `<strong-unique-password>` | Admin password. The server syncs the hash on boot. |
-| `DATA_DIR` | Yes | No | `/data` | `/opt/autopips/data` | SQLite database, local secret in dev, and runtime data. |
-| `STORAGE_DIR` | Yes | No | `/data/storage` | `/opt/autopips/data/storage` | Parent of private `apk/` and `receipts/` directories. |
+| `DATA_DIR` | Yes | No | `/data` | `/var/lib/autopips/data` | SQLite database, local secret in dev, and runtime data. |
+| `STORAGE_DIR` | Yes | No | `/data/storage` | `/var/lib/autopips/storage` | Parent of private `apk/` and `receipts/` directories. |
 | `TRUST_PROXY` | Yes | No | `1` | `1` | Trust the Railway/Caddy reverse proxy for client IPs. Set `0` only for direct HTTP. |
 | `SUPPORT_EMAIL` | No | No | `<support-email>` | `<support-email>` | Address shown in the portal support card. |
 | `WALLET_USDT_TRC20` | Yes | No | `<trc20-wallet>` | `<trc20-wallet>` | Public USDT TRC20 payment address. |
@@ -469,9 +488,138 @@ Every runtime setting is optional in development unless marked required for prod
 
 ---
 
+## VPS one-command installer
+
+Use this on a **fresh Ubuntu 22.04/24.04 or Debian 12 VPS**. It installs Node 24, Caddy, the app, the systemd service, the firewall, automatic security updates, and optional ntfy. It generates the secrets, writes a mode-600 `.env`, starts the service, checks HTTPS, and runs the 66-check suite against the live instance.
+
+### The short version
+
+```bash
+git clone https://github.com/ashyamctommy-eng/Autopips-AI-BOT-APK.git
+cd Autopips-AI-BOT-APK
+sudo bash scripts/vps-install.sh \
+  --domain portal.example.com \
+  --acme-email you@example.com \
+  --admin-email admin@example.com \
+  --wallet-trc20 '<TRC20_WALLET>' \
+  --wallet-erc20 '<ERC20_WALLET>' \
+  --yes
+```
+
+If you do not have a domain yet, use the free sslip.io hostname:
+
+```bash
+sudo bash scripts/vps-install.sh --domain none --acme-email you@example.com --yes
+```
+
+After the repository is on `main`, the same installer can be downloaded and run without cloning:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ashyamctommy-eng/Autopips-AI-BOT-APK/main/scripts/vps-install.sh -o /tmp/autopips-install.sh
+sudo bash /tmp/autopips-install.sh --domain portal.example.com --acme-email you@example.com --yes
+```
+
+> **Point DNS first.** For a custom domain, create the A record pointing to the VPS before running with that domain. If the domain still points to Railway, provision the VPS with `--domain none`, migrate the data, switch DNS, then re-run with the real domain and `--skip-smoke`.
+
+### Flags
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--domain DOMAIN` | prompt / sslip | Custom HTTPS hostname. Use `none` for `<public-ip>.sslip.io`. |
+| `--acme-email EMAIL` | empty | Let's Encrypt account email. Optional, recommended. |
+| `--admin-email EMAIL` | `admin@autopips.local` | Admin login; existing `.env` value is preserved on re-run. |
+| `--wallet-trc20 ADDRESS` | placeholder | Public USDT TRC20 payment address. |
+| `--wallet-erc20 ADDRESS` | placeholder | Public USDT ERC20 payment address. |
+| `--support-email EMAIL` | admin email | Support address shown in the portal. |
+| `--ssh-port PORT` | `22` | SSH port opened in ufw before enabling the firewall. |
+| `--with-ntfy` | off | Installs private ntfy on `127.0.0.1:2586` with a private topic and access token. |
+| `--skip-smoke` | off | Skips the live 66-check suite. |
+| `--source-dir PATH` | script's repo | Installs from a local checkout instead of cloning GitHub. |
+| `--test-mode` | off | Writes files and installs packages, but skips systemd, Caddy service, ufw, HTTPS and smoke checks. Intended for CI. |
+| `--yes`, `-y` | off | Non-interactive; use defaults for omitted values. |
+
+### What it sets up
+
+| Path or service | Purpose |
+| --- | --- |
+| `/opt/autopips` | Application code and `node_modules` |
+| `/opt/autopips/.env` | Production environment, mode `600`, root-owned |
+| `/var/lib/autopips/data` | SQLite database |
+| `/var/lib/autopips/storage` | Private `apk/` and `receipts/` directories |
+| `/root/autopips-credentials.txt` | Admin URL, email, password and optional ntfy token, mode `600` |
+| `autopips.service` | Hardened systemd unit running as the non-root `autopips` user |
+| `/etc/caddy/Caddyfile` | Caddy reverse proxy with automatic HTTPS |
+| `ufw` | Allows the chosen SSH port, 80, and 443 |
+| `unattended-upgrades` | Automatic security updates |
+
+### What happens on first boot
+
+1. The installer verifies the OS and installs Node 24 from NodeSource and Caddy from its official repository.
+2. It creates the `autopips` system user, `/opt/autopips`, and `/var/lib/autopips`.
+3. It copies or clones the app, runs `npm ci --omit=dev`, and writes the mode-600 `.env`.
+4. It generates `APP_SECRET` and a strong `ADMIN_PASSWORD`, preserving them on re-runs.
+5. It installs the systemd unit, configures Caddy and ufw, starts the service, and waits for HTTPS.
+6. On a fresh database it snapshots `/var/lib/autopips`, runs the 66-check suite against the live service, then restores the snapshot so test subscribers and test APKs do not remain.
+7. It prints the admin credentials once and saves them to `/root/autopips-credentials.txt`.
+
+If subscribers already exist, the installer skips the destructive live smoke suite automatically. You can also pass `--skip-smoke`.
+
+### After install
+
+```bash
+sudo systemctl status autopips --no-pager
+sudo journalctl -u autopips -f
+sudo cat /root/autopips-credentials.txt
+```
+
+1. Open `https://<your-domain>/admin`.
+2. Sign in with the printed admin email and password.
+3. Replace the placeholder `v2.5.0` APK from **APK manager** with the signed production build.
+4. If you left wallet placeholders, edit `/opt/autopips/.env`, then `sudo systemctl restart autopips`.
+
+### Optional ntfy
+
+`--with-ntfy` installs ntfy with:
+
+- bind address `127.0.0.1:2586` (not public by default)
+- private topic `autopips-alerts`
+- `auth-default-access: deny-all`
+- a generated `tk_...` access token, saved in `/root/autopips-credentials.txt`
+
+Access it through an SSH tunnel:
+
+```bash
+ssh -L 2586:127.0.0.1:2586 root@<server>
+# then browse http://127.0.0.1:2586
+```
+
+Publish a test message:
+
+```bash
+curl -H "Authorization: Bearer <NTFY_TOKEN>"   -d "AUTO PIPS test"   http://127.0.0.1:2586/autopips-alerts
+```
+
+To expose ntfy publicly later, add a DNS name and a Caddy site block, and set `behind-proxy: true` and the matching `base-url` in `/etc/ntfy/server.yml`.
+
+### Uninstall
+
+```bash
+# Remove the app and service, keep subscriber data
+sudo bash scripts/vps-uninstall.sh --yes
+
+# Remove the app, service, data and ntfy
+sudo bash scripts/vps-uninstall.sh --with-ntfy --purge-data --yes
+```
+
+> Node.js and Caddy are left installed because other services may use them. ufw rules are also left in place.
+
+---
+
 ## Moving to a VPS after the trial
 
 This runbook assumes a fresh **Ubuntu 24.04 LTS** VPS with a public IPv4 address, a domain or subdomain such as `portal.example.com`, and SSH access. A 1 vCPU / 1 GB RAM / 10 GB SSD instance is enough for this SQLite-backed portal.
+
+> **Use the one-command installer above first.** It performs Steps 1–7 automatically (Node, Caddy, app, data directories, `.env`, systemd, HTTPS, firewall). If you used it, skip directly to **Step 8** to migrate the Railway data. The manual steps remain here for custom setups, troubleshooting, and rollback.
 
 > **Plan a 10–20 minute maintenance window.** Lower the DNS TTL to 300 seconds at least 24 hours before cutover. Announce the window, take a consistent snapshot, stop Railway writes, start the VPS, switch DNS, and keep the Railway volume for rollback.
 
@@ -514,24 +662,25 @@ caddy version
 
 ```bash
 sudo adduser --system --group --home /opt/autopips autopips
-sudo mkdir -p /opt/autopips/app
-sudo mkdir -p /opt/autopips/data/storage/apk
-sudo mkdir -p /opt/autopips/data/storage/receipts
-sudo chown -R autopips:autopips /opt/autopips
+sudo mkdir -p /opt/autopips
+sudo mkdir -p /var/lib/autopips/data
+sudo mkdir -p /var/lib/autopips/storage/apk
+sudo mkdir -p /var/lib/autopips/storage/receipts
+sudo chown -R autopips:autopips /opt/autopips /var/lib/autopips
 ```
 
 ### Step 4 — Clone and install the application
 
 ```bash
-sudo -u autopips git clone https://github.com/ashyamctommy-eng/Autopips-AI-BOT-APK.git /opt/autopips/app
-cd /opt/autopips/app
+sudo -u autopips git clone https://github.com/ashyamctommy-eng/Autopips-AI-BOT-APK.git /opt/autopips
+cd /opt/autopips
 sudo -u autopips npm ci --omit=dev
 ```
 
 For later updates:
 
 ```bash
-cd /opt/autopips/app
+cd /opt/autopips
 sudo -u autopips git pull --ff-only
 sudo -u autopips npm ci --omit=dev
 sudo systemctl restart autopips
@@ -540,7 +689,7 @@ sudo systemctl restart autopips
 ### Step 5 — Write the production environment file
 
 ```bash
-cd /opt/autopips/app
+cd /opt/autopips
 sudo -u autopips cp .env.example .env
 sudo -u autopips nano .env
 sudo chown autopips:autopips .env
@@ -556,8 +705,8 @@ HOST=127.0.0.1
 APP_SECRET=<same-value-as-railway>
 ADMIN_EMAIL=<same-admin-email-as-railway>
 ADMIN_PASSWORD=<strong-unique-password>
-DATA_DIR=/opt/autopips/data
-STORAGE_DIR=/opt/autopips/data/storage
+DATA_DIR=/var/lib/autopips/data
+STORAGE_DIR=/var/lib/autopips/storage
 TRUST_PROXY=1
 SUPPORT_EMAIL=<support-email>
 WALLET_USDT_TRC20=<trc20-wallet-address>
@@ -580,8 +729,8 @@ After=network.target
 Type=simple
 User=autopips
 Group=autopips
-WorkingDirectory=/opt/autopips/app
-EnvironmentFile=/opt/autopips/app/.env
+WorkingDirectory=/opt/autopips
+EnvironmentFile=/opt/autopips/.env
 ExecStart=/usr/bin/node server.js
 Restart=on-failure
 RestartSec=5
@@ -589,7 +738,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/autopips/data
+ReadWritePaths=/var/lib/autopips
 
 [Install]
 WantedBy=multi-user.target
@@ -666,10 +815,10 @@ On the VPS, stop the app if it is already running, extract the database and stor
 
 ```bash
 sudo systemctl stop autopips 2>/dev/null || true
-sudo mv /opt/autopips/data/portal.db /opt/autopips/data/portal.db.before-migration 2>/dev/null || true
-sudo tar -xzf /tmp/apips-backup.tar.gz -C /opt/autopips/data
-sudo mv -f /opt/autopips/data/portal-snapshot.db /opt/autopips/data/portal.db
-sudo chown -R autopips:autopips /opt/autopips/data
+sudo mv /var/lib/autopips/data/portal.db /var/lib/autopips/data/portal.db.before-migration 2>/dev/null || true
+sudo tar -xzf /tmp/apips-backup.tar.gz -C /var/lib/autopips
+sudo mv -f /var/lib/autopips/portal-snapshot.db /var/lib/autopips/data/portal.db
+sudo chown -R autopips:autopips /var/lib/autopips
 sudo systemctl start autopips
 sudo systemctl status autopips --no-pager
 ```
@@ -678,7 +827,7 @@ Confirm the app sees the migrated data:
 
 ```bash
 curl -fsS http://127.0.0.1:3000/api/health
-sudo -u autopips ls -lh /opt/autopips/data/storage/apk /opt/autopips/data/storage/receipts
+sudo -u autopips ls -lh /var/lib/autopips/storage/apk /var/lib/autopips/storage/receipts
 ```
 
 ### Step 9 — Switch DNS and verify HTTPS
@@ -699,6 +848,13 @@ curl -fsS https://portal.example.com/api/health
 ```
 
 5. Open the admin console and sign in.
+
+> If you provisioned the VPS with `--domain none`, switch Caddy to the real domain after DNS points to the VPS:
+>
+> ```bash
+> cd /opt/autopips
+> sudo bash scripts/vps-install.sh --domain portal.example.com --acme-email you@example.com --skip-smoke --yes
+> ```
 
 ### Step 10 — Post-move checks
 
@@ -753,6 +909,8 @@ It prints `All 66 checks passed.` on success.
 
 The image was verified with a bind-mounted `/data` directory and the same 66-check suite against the running container. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
 
+The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live 66-check run can only be verified on a real VPS.
+
 ```bash
 docker build -t auto-pips-portal .
 
@@ -799,6 +957,8 @@ src/crypto.js             Key generation, HMAC lookup, AES-GCM vault copy
 src/demo-apk.js           Generates the local-only placeholder APK (not committed)
 public/                   Mobile-first portal, admin console, design system and JS
 scripts/smoke-test.js     End-to-end test (66 assertions)
+scripts/vps-install.sh    One-command Ubuntu/Debian VPS installer
+scripts/vps-uninstall.sh  Reversible VPS uninstaller
 docs/screenshots/         README preview images
 Dockerfile                Node 24 Alpine production image
 docker-entrypoint.sh      Volume ownership fix then non-root drop
