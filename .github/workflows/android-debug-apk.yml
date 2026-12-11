@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -30,6 +30,15 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # Reuse one debug key between runs so a new build can install over an
+      # older one from this workflow. Without this, every runner would create
+      # a different key and Android would reject the upgrade.
+      - name: Cache debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: autopips-debug-keystore-v1
+
       - name: Build debug APK
         working-directory: android
         run: |
@@ -52,14 +61,29 @@ jobs:
           ls -lh "$OUT"
           sha256sum "$OUT" | tee "$OUT.sha256"
 
+          SHA="$(sha256sum "$OUT" | cut -d' ' -f1)"
+          SIZE="$(stat -c%s "$OUT")"
+          {
+            echo "Debug-signed licensing build of AUTO PIPS AI BOT for Android."
+            echo ""
+            echo "- Package: \`ai.autopips.bot\` v2.5.0"
+            echo "- Requires Android 7.0+ (minSdk 24), targetSdk 35"
+            echo "- Size: $SIZE bytes"
+            echo "- SHA-256: \`$SHA\`"
+            echo ""
+            echo "**This build verifies license keys against the deployed portal. It does not trade yet.** The unlocked screen only reserves the trading-engine slot; MetaTrader connection and order execution are not included."
+            echo ""
+            echo "Signed with the Android debug key. If an older, differently signed copy is already installed, uninstall it before installing this one."
+          } > dist/release-notes.md
+
           {
             echo "### AUTO PIPS AI - licensing APK"
             echo ""
             echo "- Package: \`ai.autopips.bot\` v2.5.0"
             echo "- minSdk 24 (Android 7.0+), targetSdk 35"
             echo "- Size: $(du -h "$OUT" | cut -f1)"
-            echo "- SHA-256: \`$(cut -d' ' -f1 "$OUT.sha256")\`"
-            echo "- Signed with the automatic Android debug key (installs without any secrets)."
+            echo "- SHA-256: \`$SHA\`"
+            echo "- Signed with the shared Android debug key (installs without any secrets)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
@@ -71,3 +95,18 @@ jobs:
             android/dist/AUTO-PIPS-AI-BOT-v2.5.0-debug.apk.sha256
           if-no-files-found: error
           retention-days: 90
+
+      # The stable download link subscribers can use without a GitHub account
+      # (the repository is public). The tag stays fixed and the asset is
+      # replaced on each build.
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.5.0-license
+          name: AUTO PIPS AI BOT v2.5.0-license
+          body_path: android/dist/release-notes.md
+          files: |
+            android/dist/AUTO-PIPS-AI-BOT-v2.5.0-debug.apk
+            android/dist/AUTO-PIPS-AI-BOT-v2.5.0-debug.apk.sha256
+          fail_on_unmatched_files: true
+          make_latest: true

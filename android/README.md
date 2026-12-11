@@ -48,8 +48,10 @@ again from the portal and install that file.
 2. Open it. When Android asks, allow **Install unknown apps** for the browser or
    file manager you used.
 3. If an older build is already installed and Android says *"App not installed"*,
-   uninstall the old copy first. Debug keys are generated per machine, so two
-   different debug builds cannot upgrade each other.
+   uninstall the old copy first. Builds from this workflow share a cached debug
+   key, so they normally upgrade each other; a build from a different machine
+   (or after the CI cache is evicted) uses a different key and needs a fresh
+   install.
 4. Open the app, paste the license key from the portal dashboard, and tap
    **Verify & unlock**.
 
@@ -74,17 +76,24 @@ sdk.dir=/path/to/Android/Sdk
 ## GitHub Actions
 
 `.github/workflows/android-debug-apk.yml` runs on every push. It builds the
-debug APK, checks the signature with `apksigner`, prints the SHA-256, and uploads
-the APK plus checksum as the artifact `autopips-license-apk-v2.5.0-debug`
-(retained 90 days). The workflow file must stay at the repository root under
-`.github/workflows/`; GitHub does not read workflows from subdirectories.
+debug APK, checks the signature with `apksigner`, prints the SHA-256, uploads the
+APK plus checksum as the artifact `autopips-license-apk-v2.5.0-debug`
+(retained 90 days), and publishes them to the GitHub release
+`v2.5.0-license`. That release keeps one stable, public download link:
+
+<https://github.com/ashyamctommy-eng/Autopips-AI-BOT-APK/releases/tag/v2.5.0-license>
+
+The workflow file must stay at the repository root under `.github/workflows/`;
+GitHub does not read workflows from subdirectories. The workflow caches
+`~/.android/debug.keystore` under a fixed key so successive builds share a
+signature and can install over each other. GitHub may evict an unused cache;
+if that happens a new debug key is generated and users must uninstall once.
 
 ## Switching to a release keystore
 
-Debug builds are fine for the first install, but debug signing keys are generated
-per build machine. A new CI runner produces a new key, so users cannot upgrade
-over an older debug build, and the key is not a secret you control. Do this
-before you ship updates to real subscribers.
+Debug builds are fine for the first install, but the key is not one you control
+and a fresh runner (or an evicted CI cache) can generate a different one, which
+breaks in-place upgrades. Do this before you ship updates to real subscribers.
 
 1. Create a keystore once, somewhere safe (never commit it):
 
