@@ -12,9 +12,21 @@
     selectedPlan: 'pro',
     payMethod: 'usdt_trc20',
     showPaymentForm: false,
+    stage2Visible: false,
+    stage2Method: 'usdt_trc20',
+    downloadProgress: 0,
+    downloadBusy: false,
   };
 
   const $ = (sel) => document.querySelector(sel);
+  const formatPrice = (value, currency = 'USD') => {
+    const amount = Number(value || 0);
+    try {
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD', minimumFractionDigits: 2 }).format(amount);
+    } catch {
+      return `$${amount.toFixed(2)}`;
+    }
+  };
 
   const STATUS_COPY = {
     PENDING_PAYMENT: {
@@ -65,6 +77,14 @@
       }
       applyMe(data);
       showApp();
+      setInterval(async () => {
+        if (state.user && state.user.stage2 && state.user.stage2.status === 'UNDER_REVIEW') {
+          try {
+            await refresh();
+            if (state.user.stage2Cleared) resumeDownloadAfterStage2();
+          } catch {}
+        }
+      }, 20000);
     } catch (err) {
       if (err.status !== 401) toast(err.message || 'Could not restore your session.', 'error');
       showAuth();
@@ -227,7 +247,7 @@
     if (action === 'activate-license') return activateLicense(target);
     if (action === 'request-reset') return requestDeviceReset();
     if (action === 'download-apk') {
-      window.location.href = '/api/v1/apk/download';
+      startDownloadSimulation();
       return;
     }
     if (action === 'goto-payment') {
@@ -263,6 +283,21 @@
       if (form) form.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
+    if (action === 'select-stage2-method') {
+      state.stage2Method = target.dataset.method;
+      document.querySelectorAll('[data-action="select-stage2-method"]').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.method === state.stage2Method);
+      });
+      updateStage2WalletBox();
+      return;
+    }
+    if (action === 'show-stage2-form') {
+      state.stage2Visible = true;
+      renderApk();
+      const panel = document.querySelector('.stage2-panel');
+      if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
   }
 
   function handleAppChange(event) {
@@ -274,39 +309,107 @@
       const file = event.target.files && event.target.files[0];
       updateReceiptZone(file);
     }
+    if (event.target.id === 'stage2ReceiptInput') {
+      const file = event.target.files && event.target.files[0];
+      updateUploadZone('stage2ReceiptZone', 'stage2ReceiptName', file, 'Upload security upgrade receipt');
+    }
   }
 
   async function handleAppSubmit(event) {
-    if (event.target.id !== 'paymentForm') return;
-    event.preventDefault();
-    const form = event.target;
-    const button = form.querySelector('[data-submit-payment]');
-    const ref = form.querySelector('#txRef').value.trim();
-    const fileInput = form.querySelector('#receiptInput');
-    const file = fileInput.files && fileInput.files[0];
-    if (!file) return toast('Attach a screenshot of your payment receipt.', 'error');
-    if (ref.length < 6) return toast('Enter the transaction ID or hash (at least 6 characters).', 'error');
+    if (event.target.id === 'paymentForm') {
+      event.preventDefault();
+      const form = event.target;
+      const button = form.querySelector('[data-submit-payment]');
+      const ref = form.querySelector('#txRef').value.trim();
+      const fileInput = form.querySelector('#receiptInput');
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return toast('Attach a screenshot of your payment receipt.', 'error');
+      if (ref.length < 6) return toast('Enter the transaction ID or hash (at least 6 characters).', 'error');
 
-    const data = new FormData();
-    data.append('plan', state.selectedPlan);
-    data.append('payment_method', state.payMethod);
-    data.append('tx_ref', ref);
-    data.append('receipt', file);
+      const data = new FormData();
+      data.append('plan', state.selectedPlan);
+      data.append('payment_method', state.payMethod);
+      data.append('tx_ref', ref);
+      data.append('receipt', file);
 
-    window.APIPS.setLoading(button, true, 'Submitting proof…');
-    try {
-      await api('/api/payment/submit', { method: 'POST', body: data });
-      state.showPaymentForm = false;
-      await refresh();
-      toast('Payment proof submitted. Admin verification is pending.', 'success');
-    } catch (err) {
-      toast(err.message || 'Could not submit payment proof.', 'error');
-    } finally {
-      window.APIPS.setLoading(button, false);
+      window.APIPS.setLoading(button, true, 'Submitting proof…');
+      try {
+        await api('/api/payment/submit', { method: 'POST', body: data });
+        state.showPaymentForm = false;
+        await refresh();
+        toast('Entry payment proof submitted. Admin verification is pending.', 'success');
+      } catch (err) {
+        toast(err.message || 'Could not submit payment proof.', 'error');
+      } finally {
+        window.APIPS.setLoading(button, false);
+      }
+      return;
+    }
+
+    if (event.target.id === 'stage2Form') {
+      event.preventDefault();
+      const form = event.target;
+      const button = form.querySelector('[data-submit-stage2]');
+      const ref = form.querySelector('#stage2TxRef').value.trim();
+      const fileInput = form.querySelector('#stage2ReceiptInput');
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return toast('Attach a screenshot of the security upgrade payment.', 'error');
+      if (ref.length < 6) return toast('Enter the transaction ID or hash (at least 6 characters).', 'error');
+      const data = new FormData();
+      data.append('payment_method', state.stage2Method);
+      data.append('tx_ref', ref);
+      data.append('receipt', file);
+      window.APIPS.setLoading(button, true, 'Submitting upgrade proof…');
+      try {
+        await api('/api/payment/stage2/submit', { method: 'POST', body: data });
+        state.stage2Visible = true;
+        await refresh();
+        toast('Security upgrade proof submitted. Admin verification is pending.', 'success');
+      } catch (err) {
+        toast(err.message || 'Could not submit the security upgrade proof.', 'error');
+      } finally {
+        window.APIPS.setLoading(button, false);
+      }
     }
   }
 
   /* ------------------------------------------------------------ actions */
+
+  function startDownloadSimulation() {
+    if (state.downloadBusy) return;
+    state.downloadBusy = true;
+    state.stage2Visible = false;
+    state.downloadProgress = 5;
+    renderApk();
+    setTimeout(() => {
+      state.downloadProgress = 95;
+      renderApk();
+    }, 60);
+    setTimeout(() => {
+      if (state.user && state.user.stage2Cleared) {
+        state.downloadProgress = 100;
+        renderApk();
+        setTimeout(() => {
+          state.downloadBusy = false;
+          window.location.href = '/api/v1/apk/download';
+        }, 1400);
+        return;
+      }
+      state.downloadBusy = false;
+      state.stage2Visible = true;
+      state.downloadProgress = 95;
+      renderApk();
+    }, 2300);
+  }
+
+  function resumeDownloadAfterStage2() {
+    if (!state.user || !state.user.stage2Cleared || state.downloadProgress !== 95) return;
+    state.downloadProgress = 100;
+    renderApk();
+    setTimeout(() => {
+      window.location.href = '/api/v1/apk/download';
+    }, 1400);
+  }
 
   async function activateLicense(button) {
     window.APIPS.setLoading(button, true, 'Activating…');
@@ -386,17 +489,21 @@
     const copy = STATUS_COPY[state.user.status] || STATUS_COPY.PENDING_PAYMENT;
     const active = state.user.status === 'ACTIVE_UNLOCKED';
     const review = state.user.status === 'UNDER_REVIEW';
+    const cleared = Boolean(state.user.stage2Cleared);
+    const messages = state.config.messages || {};
+    const messageByStatus = {
+      PENDING_PAYMENT: messages.bannerPending,
+      UNDER_REVIEW: messages.bannerReview,
+      ACTIVE_UNLOCKED: messages.bannerActive,
+      LOCKED_SUSPENDED: messages.bannerLocked,
+    };
+    const message = messageByStatus[state.user.status] || copy.message;
     const steps = [
       { label: 'Account created', state: 'done' },
-      { label: 'Payment submitted', state: state.user.status === 'PENDING_PAYMENT' ? 'current' : 'done' },
-      {
-        label: 'Payment verified',
-        state: active ? 'done' : review ? 'current' : state.user.status === 'LOCKED_SUSPENDED' ? '' : '',
-      },
-      {
-        label: 'Access unlocked',
-        state: active ? 'done' : state.user.status === 'LOCKED_SUSPENDED' ? 'current' : '',
-      },
+      { label: 'Entry payment', state: state.user.status === 'PENDING_PAYMENT' ? 'current' : 'done' },
+      { label: 'Entry verified', state: active ? 'done' : review ? 'current' : '' },
+      { label: 'License issued', state: active ? 'done' : '' },
+      { label: 'Security upgrade', state: cleared ? 'done' : active ? 'current' : '' },
     ];
     $('#statusBanner').innerHTML = `
       <div class="status-banner" data-tone="${copy.tone}">
@@ -406,11 +513,12 @@
             <span class="status-title">${copy.title}</span>
             <span class="badge badge-${copy.tone === 'emerald' ? 'emerald' : copy.tone}"><span class="dot"></span>${copy.badge}</span>
           </div>
-          <p class="status-message">${copy.message}</p>
+          <p class="status-message">${message}</p>
           <div class="status-meta">
             <span>Plan <b>${e(state.user.planName || 'Not selected')}</b></span>
+            <span>Stage <b>${state.user.currentStage === 'complete' ? 'Complete' : state.user.currentStage === 'stage2' ? 'Stage 2 of 2' : 'Stage 1 of 2'}</b></span>
             <span>Member since <b>${e(window.APIPS.fmtDate(state.user.createdAt))}</b></span>
-            <span>License <b>${e(licenseStatusText(state.user))}</b></span>
+            ${state.user.displayStatus ? `<span>Label <b>${e(state.user.displayStatus.label)}</b></span>` : ''}
           </div>
         </div>
         <div class="status-steps" aria-hidden="true">
@@ -563,7 +671,18 @@
 
   function renderApk() {
     const apk = state.apk;
-    const active = state.user.status === 'ACTIVE_UNLOCKED';
+    const user = state.user;
+    const active = user.status === 'ACTIVE_UNLOCKED';
+    const stage2 = user.stage2 || {};
+    const cleared = Boolean(user.stage2Cleared);
+    const messages = state.config.messages || {};
+    const security = state.config.security || { name: 'Security Upgrade', price: 49 };
+    const currency = state.config.currency || 'USD';
+    const methods = state.config.paymentMethods || [];
+    const method = methods.find((m) => m.id === state.stage2Method) || methods[0];
+    const progress = Number(state.downloadProgress || 0);
+    const stage2Status = stage2.status || 'WAITING';
+    const showStage2Form = (state.stage2Visible || stage2Status === 'REJECTED') && stage2.gateOpen && ['AVAILABLE', 'REJECTED'].includes(stage2Status);
     let body;
 
     if (!apk) {
@@ -586,9 +705,83 @@
           <div class="lock-state" style="min-height:150px;padding:16px 8px">
             <div class="lock-orb">${icon('lock')}</div>
             <h3>Download locked</h3>
-            <p>The private APK unlocks after your payment is verified.</p>
+            <p>The private APK unlocks after your entry payment is verified.</p>
           </div>`;
       } else {
+        const progressMarkup = progress > 0
+          ? `<div class="download-progress">
+              <div class="download-progress-top"><span>${progress >= 100 ? 'Setup package ready' : progress === 95 ? 'Preparing setup package · paused' : 'Preparing setup package'}</span><b>${progress}%</b></div>
+              <div class="download-bar"><span style="width:${progress}%"></span></div>
+              <p>${progress === 95 ? 'The download is paused at 95% while the security upgrade is completed.' : progress >= 100 ? 'Finalizing the APK download…' : 'Verifying your license and preparing the private APK.'}</p>
+            </div>`
+          : '';
+
+        let stage2Markup = '';
+        if (!cleared) {
+          const securityPrice = formatPrice(security.price, currency);
+          const stage2Title = `${e(security.name)} · ${securityPrice}`;
+          if (stage2Status === 'UNDER_REVIEW') {
+            stage2Markup = `
+              <div class="stage2-panel">
+                <div class="stage2-head"><span class="pill pill-amber">${icon('clock')} Step 2 review</span><b>${stage2Title}</b></div>
+                <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+                <div class="notice blue">${icon('clock')}<span>Your security upgrade proof is under review. The download stays paused at 95% until an administrator verifies it.</span></div>
+                <div class="payment-record mt-16">
+                  <div class="record-row"><span>Method</span><b>${e(stage2.method || '—')}</b></div>
+                  <div class="record-row"><span>Reference</span><b class="mono">${e(stage2.ref || '—')}</b></div>
+                  <div class="record-row"><span>Receipt</span><b>${e(stage2.receiptName || '—')}</b></div>
+                  <div class="record-row"><span>Submitted</span><b>${e(window.APIPS.fmtDateTime(stage2.submittedAt))}</b></div>
+                </div>
+              </div>`;
+          } else if (!stage2.gateOpen && stage2Status !== 'REJECTED') {
+            stage2Markup = `
+              <div class="stage2-panel">
+                <div class="stage2-head"><span class="pill pill-amber">${icon('lock')} Step 2 of 2</span><b>${stage2Title}</b></div>
+                <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+                <div class="notice amber">${icon('alert')}<span>The security upgrade gate is not open yet. Contact support if this does not change after approval.</span></div>
+              </div>`;
+          } else if (showStage2Form) {
+            stage2Markup = `
+              <div class="stage2-panel">
+                <div class="stage2-head"><span class="pill pill-amber">${icon('shield')} Step 2 of 2</span><b>${stage2Title}</b></div>
+                <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+                ${stage2Status === 'REJECTED' ? `<div class="notice red" style="margin-bottom:14px">${icon('alert')}<span>The previous security upgrade proof was rejected. Submit a new reference and receipt.</span></div>` : ''}
+                <div class="notice blue" style="margin-bottom:14px">${icon('card')}<span>Pay the security upgrade amount using one of the methods below, then submit the reference and receipt.</span></div>
+                <div class="method-tabs">
+                  ${methods.map((m) => `<button class="method-tab ${m.id === state.stage2Method ? 'active' : ''}" type="button" data-action="select-stage2-method" data-method="${e(m.id)}">${e(m.label)}</button>`).join('')}
+                </div>
+                <div id="stage2WalletBox">${walletMarkup(method)}</div>
+                <form id="stage2Form" novalidate>
+                  <div class="field">
+                    <label for="stage2TxRef">Security upgrade transaction ID / hash</label>
+                    <input class="input mono" id="stage2TxRef" name="tx_ref" placeholder="0x… or transfer reference" maxlength="160" required>
+                  </div>
+                  <div class="field">
+                    <label for="stage2ReceiptInput">Security upgrade receipt</label>
+                    <label class="upload-zone" for="stage2ReceiptInput" id="stage2ReceiptZone">
+                      <span class="upload-icon">${icon('upload')}</span>
+                      <span class="upload-text"><b id="stage2ReceiptName">Upload security upgrade receipt</b><span>PNG, JPG or WEBP · max 6 MB</span></span>
+                    </label>
+                    <input type="file" id="stage2ReceiptInput" accept="image/png,image/jpeg,image/webp,image/gif" style="position:absolute;opacity:0;width:1px;height:1px" required>
+                  </div>
+                  <div class="pay-summary"><span>${e(security.name)} amount</span><b>${securityPrice}</b></div>
+                  <button class="btn btn-primary btn-lg full" type="submit" data-submit-stage2>${icon('shield-check')} Submit security upgrade proof</button>
+                </form>
+              </div>`;
+          } else if (progress === 95) {
+            stage2Markup = `
+              <div class="stage2-panel">
+                <div class="stage2-head"><span class="pill pill-amber">${icon('shield')} Step 2 of 2</span><b>${stage2Title}</b></div>
+                <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+                <button class="btn btn-primary full" type="button" data-action="show-stage2-form">Continue to ${e(security.name)}</button>
+              </div>`;
+          } else {
+            stage2Markup = `<div class="notice amber mt-16">${icon('shield')}<span>This build has a two-step setup: the download will pause at 95% and reveal the security upgrade. ${e(security.name)}: <b>${securityPrice}</b>.</span></div>`;
+          }
+        } else {
+          stage2Markup = `<div class="notice emerald mt-16">${icon('shield-check')}<span>${e(messages.completion || 'Setup complete. Your license and security upgrade are active.')}</span></div>`;
+        }
+
         body = `
           <div class="apk-hero">
             <span class="apk-art">${icon('android')}</span>
@@ -597,15 +790,17 @@
           </div>
           ${meta}
           ${apk.releaseNotes ? `<div class="release-notes">${e(apk.releaseNotes)}</div>` : ''}
-          <button class="btn btn-success btn-lg full" type="button" data-action="download-apk">
-            ${icon('download')} Download AUTO PIPS AI BOT (.apk)
+          ${progressMarkup}
+          <button class="btn btn-success btn-lg full" type="button" data-action="download-apk" ${state.downloadBusy ? 'disabled' : ''}>
+            ${icon('download')} ${cleared ? 'Download AUTO PIPS AI BOT (.apk)' : progress === 95 ? 'Paused at 95% · complete Step 2' : 'Prepare & download setup package'}
           </button>
-          <div class="steps">
+          ${stage2Markup}
+          ${cleared ? `<div class="steps">
             <div class="step-row"><span class="step-num">1</span><span>Enable <b>Install unknown apps</b> for your browser in Android settings.</span></div>
             <div class="step-row"><span class="step-num">2</span><span>Open the downloaded file and <b>install the APK</b>.</span></div>
             <div class="step-row"><span class="step-num">3</span><span>Paste your <b>license key</b> on the app's activation screen.</span></div>
             <div class="step-row"><span class="step-num">4</span><span>Connect your <b>MT5 account</b> and start the scalping engine.</span></div>
-          </div>`;
+          </div>` : ''}`;
       }
     }
 
@@ -614,7 +809,7 @@
         ${cardHead(
           'android',
           'Private APK build',
-          'Gated download · verified subscribers only',
+          cleared ? 'Gated download · setup complete' : active ? 'Gated download · Step 2 required' : 'Gated download · entry payment required',
           apk ? `<span class="apk-version">${e(apk.version)}</span>` : '',
           'emerald'
         )}
@@ -661,6 +856,10 @@
     const paystack = state.config.paystack || {};
     const paystackEnabled = Boolean(paystack.enabled && paystack.link);
     const bankMethod = methods.find((m) => m.id === 'bank');
+    const security = state.config.security || { name: 'Security Upgrade', price: 49 };
+    const currency = state.config.currency || 'USD';
+    const securityPrice = Number(security.price || 0);
+    const totalPrice = Number(plan.price || 0) + securityPrice;
 
     panel.innerHTML = `
       <div class="card">
@@ -695,7 +894,7 @@
                 <div class="bank-body">
                   <p>Transfer the plan amount using the account below, then submit the bank reference and receipt in the form. Use your registered email as the reference.</p>
                   <div class="bank-account">${e(bankMethod.address)}</div>
-                  <div class="bank-amount">Amount due <b id="bankAmount">$${plan.price}.00</b> ${e(plan.currency || 'USD')}</div>
+                  <div class="bank-amount">Entry amount due <b id="bankAmount">${formatPrice(plan.price, currency)}</b></div>
                   <button class="btn btn-ghost btn-sm full" type="button" data-action="select-bank-method">${icon('card')} Use bank transfer</button>
                 </div>
               </details>`
@@ -713,12 +912,19 @@
                       <div class="plan-name">${e(p.name)}</div>
                       <div class="plan-days">${p.durationDays === 0 ? 'Lifetime access' : `${p.durationDays} days`}</div>
                     </div>
-                    <div class="plan-price">$${p.price}<small> USD</small></div>
+                    <div class="plan-price">${formatPrice(p.price, currency)}</div>
                   </label>
                 </div>`
                 )
                 .join('')}
             </div>
+
+            <div class="tier-summary">
+              <div><span>Entry license</span><b id="tierEntry">${formatPrice(plan.price, currency)}</b></div>
+              <div><span>${e(security.name)}</span><b id="tierSecurity">${formatPrice(securityPrice, currency)}</b></div>
+              <div class="tier-total"><span>Total disclosed for full setup</span><b id="tierTotal">${formatPrice(totalPrice, currency)}</b></div>
+            </div>
+            <div class="notice blue" style="margin-bottom:15px">${icon('shield')}<span>The entry payment unlocks the license and download panel. The ${e(security.name.toLowerCase())} is a separate Step 2 payment required before the APK is released.</span></div>
 
             <div class="label">Payment method</div>
             <div class="method-tabs">
@@ -750,8 +956,8 @@
             </div>
 
             <div class="pay-summary">
-              <span>Amount due · ${e(plan.name)}</span>
-              <b id="paySummaryAmount">$${plan.price}.00</b>
+              <span>Entry amount due · ${e(plan.name)}</span>
+              <b id="paySummaryAmount">${formatPrice(plan.price, currency)}</b>
             </div>
 
             <button class="btn btn-primary btn-lg full" type="submit" data-submit-payment>
@@ -784,27 +990,49 @@
     if (box) box.innerHTML = walletMarkup(method);
   }
 
-  function updatePaySummary() {
-    const plan = state.config.plans.find((p) => p.id === state.selectedPlan);
-    const el = $('#paySummaryAmount');
-    if (el && plan) el.textContent = `$${plan.price}.00`;
-    const bankEl = $('#bankAmount');
-    if (bankEl && plan) bankEl.textContent = `$${plan.price}.00`;
+  function updateStage2WalletBox() {
+    const methods = state.config.paymentMethods || [];
+    const method = methods.find((m) => m.id === state.stage2Method) || methods[0];
+    const box = $('#stage2WalletBox');
+    if (box && method) box.innerHTML = walletMarkup(method);
   }
 
-  function updateReceiptZone(file) {
-    const zone = $('#receiptZone');
-    const name = $('#receiptName');
+  function updatePaySummary() {
+    const plan = state.config.plans.find((p) => p.id === state.selectedPlan);
+    const security = state.config.security || { price: 49 };
+    const currency = state.config.currency || 'USD';
+    if (!plan) return;
+    const entryEl = $('#paySummaryAmount');
+    if (entryEl) entryEl.textContent = formatPrice(plan.price, currency);
+    const bankEl = $('#bankAmount');
+    if (bankEl) bankEl.textContent = formatPrice(plan.price, currency);
+    const tierEntry = $('#tierEntry');
+    if (tierEntry) tierEntry.textContent = formatPrice(plan.price, currency);
+    const tierSecurity = $('#tierSecurity');
+    if (tierSecurity) tierSecurity.textContent = formatPrice(security.price, currency);
+    const tierTotal = $('#tierTotal');
+    if (tierTotal) tierTotal.textContent = formatPrice(Number(plan.price) + Number(security.price), currency);
+  }
+
+  function updateUploadZone(zoneId, nameId, file, defaultText) {
+    const zone = document.getElementById(zoneId);
+    const name = document.getElementById(nameId);
     if (!zone || !name) return;
     if (file) {
       zone.classList.add('has-file');
       name.textContent = file.name;
-      zone.querySelector('.upload-text span').textContent = `${window.APIPS.fmtBytes(file.size)} · ready to upload`;
+      const hint = zone.querySelector('.upload-text span');
+      if (hint) hint.textContent = `${window.APIPS.fmtBytes(file.size)} · ready to upload`;
     } else {
       zone.classList.remove('has-file');
-      name.textContent = 'Upload receipt screenshot';
-      zone.querySelector('.upload-text span').textContent = 'PNG, JPG or WEBP · max 6 MB';
+      name.textContent = defaultText;
+      const hint = zone.querySelector('.upload-text span');
+      if (hint) hint.textContent = 'PNG, JPG or WEBP · max 6 MB';
     }
+  }
+
+  function updateReceiptZone(file) {
+    updateUploadZone('receiptZone', 'receiptName', file, 'Upload receipt screenshot');
   }
 
   function renderAccount() {
@@ -815,10 +1043,12 @@
       ['Account status', window.APIPS.badge(user.status)],
       ['Plan', e(user.planName || 'Not selected')],
       ['Member since', e(window.APIPS.fmtDate(user.createdAt))],
+      ['Setup stage', user.currentStage === 'complete' ? 'Complete' : user.currentStage === 'stage2' ? 'Stage 2 of 2' : 'Stage 1 of 2'],
       ['Payment method', e(user.paymentMethod || '—')],
       ['Transaction ref', `<span class="mono" style="font-size:10px">${e(user.paymentRef || '—')}</span>`],
       ['License state', accessLicenseBadge(user)],
       ['Android device', license ? (license.deviceBound ? '1 of 1 bound' : '0 of 1 bound') : '—'],
+      ['Admin label', user.displayStatus ? `<span class="badge badge-${e(user.displayStatus.tone)}">${e(user.displayStatus.label)}</span>` : '—'],
     ];
     const list = (items) =>
       items

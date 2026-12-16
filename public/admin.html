@@ -57,6 +57,12 @@
         <button type="button" data-tab="paystack">
           <svg><use href="/icons.svg#i-card"></use></svg><span>Paystack</span><span class="nav-count" id="navPaystack">0</span>
         </button>
+        <button type="button" data-tab="payments">
+          <svg><use href="/icons.svg#i-receipt"></use></svg><span>Payments</span><span class="nav-count" id="navPayments">0</span>
+        </button>
+        <button type="button" data-tab="settings">
+          <svg><use href="/icons.svg#i-settings"></use></svg><span>Settings</span>
+        </button>
         <button type="button" data-tab="logs">
           <svg><use href="/icons.svg#i-scroll"></use></svg><span>Activity log</span>
         </button>
@@ -123,6 +129,7 @@
                 <tr>
                   <th>Subscriber</th>
                   <th>Plan</th>
+                  <th>Stage</th>
                   <th>Payment proof</th>
                   <th>License</th>
                   <th>Access</th>
@@ -130,7 +137,7 @@
                 </tr>
               </thead>
               <tbody id="subscriberRows">
-                <tr><td colspan="6" class="table-empty">Loading subscribers…</td></tr>
+                <tr><td colspan="7" class="table-empty">Loading subscribers…</td></tr>
               </tbody>
             </table>
           </div>
@@ -394,6 +401,99 @@
                 <tr><td colspan="8" class="table-empty">Loading Paystack payments…</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Payments -->
+      <section class="tab-panel" id="tab-payments">
+        <div class="stack">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Stage 1 payment queue</h2>
+                <p id="stage1QueueSummary">Entry payment proofs waiting for approval.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Subscriber</th><th>Plan</th><th>Reference</th><th>Receipt</th><th>Submitted</th><th style="text-align:right">Action</th></tr></thead>
+                <tbody id="stage1QueueRows"><tr><td colspan="6" class="table-empty">Loading queue…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Stage 2 security upgrade queue</h2>
+                <p id="stage2QueueSummary">Security upgrade proofs waiting for approval.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Subscriber</th><th>Entry plan</th><th>Upgrade amount</th><th>Reference</th><th>Receipt</th><th style="text-align:right">Action</th></tr></thead>
+                <tbody id="stage2QueueRows"><tr><td colspan="6" class="table-empty">Loading queue…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section class="tab-panel" id="tab-settings">
+        <div class="panel-grid">
+          <div class="section-card">
+            <div class="section-head"><div><h2>Plans &amp; charges</h2><p>Entry prices, security upgrade, currency and wallet addresses.</p></div></div>
+            <div class="section-body">
+              <form id="billingForm">
+                <div class="admin-form-grid">
+                  <div class="field"><label for="settingCurrency">Currency</label><input class="input mono" id="settingCurrency" maxlength="3" placeholder="USD"></div>
+                  <div class="field"><label for="settingSecurityPrice">Security upgrade price</label><input class="input mono" id="settingSecurityPrice" type="number" step="0.01" min="0" required></div>
+                  <div class="field full-row"><label for="settingSecurityName">Security upgrade name</label><input class="input" id="settingSecurityName" maxlength="80"></div>
+                  <div class="field full-row"><label for="settingSecurityDesc">Security upgrade description</label><textarea class="textarea" id="settingSecurityDesc" maxlength="400"></textarea></div>
+                </div>
+                <div class="label" style="margin-top:6px">Entry plans</div>
+                <div id="planSettings" class="stack"></div>
+                <div class="admin-form-grid mt-16">
+                  <div class="field"><label for="walletTrc20">USDT TRC20</label><input class="input mono" id="walletTrc20" maxlength="200"></div>
+                  <div class="field"><label for="walletErc20">USDT ERC20</label><input class="input mono" id="walletErc20" maxlength="200"></div>
+                  <div class="field full-row"><label for="walletBank">Bank instructions (optional legacy fallback)</label><textarea class="textarea" id="walletBank" maxlength="1000" placeholder="Leave empty to hide the bank panel"></textarea></div>
+                </div>
+                <button class="btn btn-primary full" type="submit"><svg><use href="/icons.svg#i-settings"></use></svg> Save plans &amp; charges</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="section-card">
+              <div class="section-head"><div><h2>Subscriber messages</h2><p>Banner copy, the Step 2 gate and the completion message.</p></div></div>
+              <div class="section-body">
+                <form id="messagesForm">
+                  <div class="field"><label for="msgBannerPending">Banner · pending entry</label><textarea class="textarea" id="msgBannerPending" maxlength="1200"></textarea></div>
+                  <div class="field"><label for="msgBannerReview">Banner · entry under review</label><textarea class="textarea" id="msgBannerReview" maxlength="1200"></textarea></div>
+                  <div class="field"><label for="msgBannerActive">Banner · entry active</label><textarea class="textarea" id="msgBannerActive" maxlength="1200"></textarea></div>
+                  <div class="field"><label for="msgBannerLocked">Banner · locked</label><textarea class="textarea" id="msgBannerLocked" maxlength="1200"></textarea></div>
+                  <div class="field"><label for="msgStage2Gate">Step 2 gate copy</label><textarea class="textarea" id="msgStage2Gate" maxlength="1200"></textarea></div>
+                  <div class="field"><label for="msgCompletion">Completion copy</label><textarea class="textarea" id="msgCompletion" maxlength="1200"></textarea></div>
+                  <button class="btn btn-primary full" type="submit"><svg><use href="/icons.svg#i-check"></use></svg> Save messages</button>
+                </form>
+              </div>
+            </div>
+
+            <div class="section-card">
+              <div class="section-head"><div><h2>Status labels</h2><p>Stock statuses plus custom labels assignable from the subscriber table.</p></div></div>
+              <div class="section-body">
+                <div id="statusList" class="stack" style="gap:7px;margin-bottom:14px"></div>
+                <form id="statusForm">
+                  <div class="admin-form-grid">
+                    <div class="field"><label for="statusLabel">Custom label</label><input class="input" id="statusLabel" maxlength="40" placeholder="e.g. VIP / Renewal due"></div>
+                    <div class="field"><label for="statusTone">Badge colour</label><select class="select" id="statusTone"><option value="emerald">Emerald</option><option value="blue">Blue</option><option value="amber">Amber</option><option value="red">Red</option><option value="slate">Slate</option></select></div>
+                  </div>
+                  <button class="btn btn-ghost full" type="submit"><svg><use href="/icons.svg#i-plus"></use></svg> Add status label</button>
+                </form>
+              </div>
+            </div>
           </div>
         </div>
       </section>

@@ -12,6 +12,10 @@
     versions: [],
     downloads: [],
     paystack: [],
+    queue: { stage1: [], stage2: [] },
+    settings: null,
+    plans: [],
+    statuses: [],
     logs: [],
     tab: 'subscribers',
   };
@@ -23,6 +27,8 @@
     vault: ['License vault', 'Issue, activate, reset and revoke subscriber keys.'],
     apk: ['APK manager', 'Publish private builds and audit gated downloads.'],
     paystack: ['Paystack payments', 'Automated card payments, review queue and activation status.'],
+    payments: ['Payment queues', 'Review entry payments and security upgrade proofs.'],
+    settings: ['Plans & charges', 'Pricing, messages, wallets and custom status labels.'],
     logs: ['Audit trail', 'Every access change, license event and APK action.'],
   };
 
@@ -63,13 +69,15 @@
 
   async function loadAll(silent) {
     try {
-      const [stats, users, licenses, apk, downloads, paystack, logs] = await Promise.all([
+      const [stats, users, licenses, apk, downloads, paystack, queue, settings, logs] = await Promise.all([
         api('/api/admin/stats'),
         api('/api/admin/users'),
         api('/api/admin/licenses'),
         api('/api/admin/apk'),
         api('/api/admin/downloads?limit=100'),
         api('/api/admin/paystack-payments'),
+        api('/api/admin/payment-queue'),
+        api('/api/admin/settings'),
         api('/api/admin/logs?limit=200'),
       ]);
       state.stats = stats;
@@ -78,6 +86,10 @@
       state.versions = apk.versions;
       state.downloads = downloads.downloads;
       state.paystack = paystack.payments;
+      state.queue = queue;
+      state.settings = settings.settings;
+      state.plans = settings.plans;
+      state.statuses = settings.statuses;
       state.logs = logs.logs;
       renderAll();
       if (!silent) toast('Command center refreshed.', 'success');
@@ -113,6 +125,9 @@
     $('#licenseStatus').addEventListener('change', renderLicenses);
     $('#logSearch').addEventListener('input', window.APIPS.debounce(renderLogs, 180));
     $('#paystackStatus').addEventListener('change', renderPaystack);
+    $('#billingForm').addEventListener('submit', saveBilling);
+    $('#messagesForm').addEventListener('submit', saveMessages);
+    $('#statusForm').addEventListener('submit', createCustomStatus);
 
     $('#generateForm').addEventListener('submit', handleGenerate);
     $('#bulkForm').addEventListener('submit', handleBulkGenerate);
@@ -155,6 +170,8 @@
       if (action === 'lock') return changeStatus(id, 'LOCKED_SUSPENDED');
       if (action === 'pending') return changeStatus(id, 'PENDING_PAYMENT');
       if (action === 'license') return openLicenseModal(id);
+      if (action === 'status') return openStatusModal(id);
+      if (action === 'stage2') return openStage2Modal(id);
     }
 
     const licenseAction = event.target.closest('[data-license-action]');
@@ -175,6 +192,9 @@
 
     const reviewPaystack = event.target.closest('[data-paystack-review]');
     if (reviewPaystack) return markPaystackReviewed(Number(reviewPaystack.dataset.paystackReview));
+
+    const deleteStatus = event.target.closest('[data-delete-status]');
+    if (deleteStatus) return deleteCustomStatus(Number(deleteStatus.dataset.deleteStatus));
   }
 
   /* ------------------------------------------------------------ render */
@@ -186,11 +206,14 @@
     renderVersions();
     renderDownloads();
     renderPaystack();
+    renderPayments();
+    renderSettings();
     renderLogs();
     renderUserSelect();
     $('#navSubscribers').textContent = state.stats ? state.stats.totalSubscribers : state.users.length;
     $('#navLicenses').textContent = state.licenses.length;
     $('#navPaystack').textContent = state.paystack.filter((p) => ['REVIEW', 'VERIFY_FAILED'].includes(p.status)).length;
+    $('#navPayments').textContent = (state.queue.stage1 || []).length + (state.queue.stage2 || []).length;
   }
 
   function renderKpis() {
@@ -226,7 +249,7 @@
     return state.users.filter((user) => {
       if (status && user.status !== status) return false;
       if (!q) return true;
-      return [user.email, user.plan, user.planName, user.status, user.paymentRef, user.license && user.license.key]
+      return [user.email, user.plan, user.planName, user.status, user.stage2 && user.stage2.status, user.displayStatus && user.displayStatus.label, user.paymentRef, user.license && user.license.key]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
@@ -243,7 +266,7 @@
     const tbody = $('#subscriberRows');
     if (!tbody) return;
     if (!users.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="table-empty">${icon('users')}<div>No subscribers match this view.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="table-empty">${icon('users')}<div>No subscribers match this view.</div></td></tr>`;
       return;
     }
     tbody.innerHTML = users
@@ -272,6 +295,15 @@
           actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="pending" data-user-id="${user.id}">Mark pending</button>`);
         }
         actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="license" data-user-id="${user.id}">${icon('key')} License</button>`);
+        actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="status" data-user-id="${user.id}">${icon('settings')} Label</button>`);
+        if (user.status === 'ACTIVE_UNLOCKED') {
+          actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="stage2" data-user-id="${user.id}">${icon('shield')} Step 2</button>`);
+        }
+        const stageLabel = user.currentStage === 'complete' ? 'Complete' : user.currentStage === 'stage2' ? 'Stage 2 of 2' : 'Stage 1 of 2';
+        const stage2Label = user.stage2 ? String(user.stage2.status).replace(/_/g, ' ') : '—';
+        const accessBadge = user.displayStatus
+          ? `<span class="badge badge-${e(user.displayStatus.tone)}"><span class="dot"></span>${e(user.displayStatus.label)}</span>`
+          : window.APIPS.badge(user.status);
 
         return `
           <tr>
@@ -281,12 +313,13 @@
             </td>
             <td data-label="Plan">
               <div>${e(user.planName || '—')}</div>
-              <div class="cell-sub">${user.planPrice ? `$${user.planPrice} USD` : 'No plan selected'}</div>
+              <div class="cell-sub">${user.planPrice ? `$${Number(user.planPrice).toFixed(2)} ${e(user.paymentCurrency || 'USD')}` : 'No plan selected'}</div>
             </td>
+            <td data-label="Stage"><div>${stageLabel}</div><div class="cell-sub">${e(stage2Label)}</div></td>
             <td data-label="Payment proof">${ref}</td>
             <td data-label="License">${licenseCell}</td>
             <td data-label="Access">
-              ${window.APIPS.badge(user.status)}
+              ${accessBadge}
               ${resetPending ? `<div class="cell-sub" style="color:#fcd34d">${icon('phone')} Reset requested</div>` : ''}
             </td>
             <td class="cell-actions" data-label="Actions"><div class="actions">${actions.join('')}</div></td>
@@ -497,6 +530,166 @@
     }
   }
 
+  function renderPayments() {
+    const stage1 = state.queue.stage1 || [];
+    const stage2 = state.queue.stage2 || [];
+    const s1 = $('#stage1QueueSummary');
+    const s2 = $('#stage2QueueSummary');
+    if (s1) s1.textContent = `${stage1.length} entry proof${stage1.length === 1 ? '' : 's'} waiting for approval.`;
+    if (s2) s2.textContent = `${stage2.length} security upgrade proof${stage2.length === 1 ? '' : 's'} waiting for approval.`;
+    const t1 = $('#stage1QueueRows');
+    if (t1) {
+      t1.innerHTML = stage1.length
+        ? stage1.map((user) => `
+          <tr>
+            <td data-label="Subscriber"><div class="cell-main">${e(user.email)}</div><div class="cell-sub">${e(user.planName || '')}</div></td>
+            <td data-label="Plan">${e(user.planName || '—')}<div class="cell-sub">$${Number(user.planPrice || 0).toFixed(2)}</div></td>
+            <td data-label="Reference"><span class="cell-key">${e(user.paymentRef || '—')}</span></td>
+            <td data-label="Receipt">${user.hasReceipt ? `<a class="receipt-link" href="/api/admin/users/${user.id}/receipt" target="_blank" rel="noopener">${icon('receipt')} View</a>` : '—'}</td>
+            <td data-label="Submitted" class="muted-cell">${e(window.APIPS.fmtDateTime(user.paymentSubmittedAt))}</td>
+            <td data-label="Action" class="cell-actions"><div class="actions">
+              <button class="btn btn-success btn-xs" type="button" data-user-action="unlock" data-user-id="${user.id}">${icon('unlock')} Unlock</button>
+              <button class="btn btn-danger btn-xs" type="button" data-user-action="pending" data-user-id="${user.id}">Reject</button>
+            </div></td>
+          </tr>`).join('')
+        : `<tr><td colspan="6" class="table-empty">${icon('receipt')}<div>No entry proofs waiting.</div></td></tr>`;
+    }
+    const t2 = $('#stage2QueueRows');
+    if (t2) {
+      t2.innerHTML = stage2.length
+        ? stage2.map((user) => `
+          <tr>
+            <td data-label="Subscriber"><div class="cell-main">${e(user.email)}</div><div class="cell-sub">${e(user.planName || '')}</div></td>
+            <td data-label="Entry plan">${e(user.planName || '—')}</td>
+            <td data-label="Amount">${user.stage2 && user.stage2.amount ? `${e(user.stage2.currency || '')} ${(Number(user.stage2.amount) / 100).toFixed(2)}` : '—'}</td>
+            <td data-label="Reference"><span class="cell-key">${e(user.stage2 && user.stage2.ref || '—')}</span></td>
+            <td data-label="Receipt">${user.stage2 && user.stage2.hasReceipt ? `<a class="receipt-link" href="/api/admin/users/${user.id}/stage2/receipt" target="_blank" rel="noopener">${icon('receipt')} View</a>` : '—'}</td>
+            <td data-label="Action" class="cell-actions"><button class="btn btn-primary btn-xs" type="button" data-user-action="stage2" data-user-id="${user.id}">Review step 2</button></td>
+          </tr>`).join('')
+        : `<tr><td colspan="6" class="table-empty">${icon('shield')}<div>No security upgrade proofs waiting.</div></td></tr>`;
+    }
+  }
+
+  function renderSettings() {
+    const settings = state.settings;
+    if (!settings) return;
+    const planBox = $('#planSettings');
+    if (planBox) {
+      planBox.innerHTML = state.plans.map((plan) => `
+        <div class="admin-form-grid" style="align-items:end;border-bottom:1px solid var(--border-soft);padding-bottom:10px;margin-bottom:10px">
+          <div class="field" style="margin:0"><label>${e(plan.name)} entry price (${e(settings.currency || 'USD')})</label><input class="input mono" data-plan-price="${e(plan.id)}" type="number" min="1" step="0.01" value="${Number(plan.price).toFixed(2)}"></div>
+          <div class="field" style="margin:0"><label>Description</label><input class="input" data-plan-desc="${e(plan.id)}" value="${e(plan.description || '')}"></div>
+        </div>`).join('');
+    }
+    const setValue = (id, value) => { const el = document.getElementById(id); if (el) el.value = value == null ? '' : value; };
+    setValue('settingCurrency', settings.currency);
+    setValue('settingSecurityPrice', Number(settings.security.price).toFixed(2));
+    setValue('settingSecurityName', settings.security.name);
+    setValue('settingSecurityDesc', settings.security.description);
+    setValue('walletTrc20', settings.wallets.trc20);
+    setValue('walletErc20', settings.wallets.erc20);
+    setValue('walletBank', settings.wallets.bank);
+    const messageMap = {
+      msgBannerPending: 'bannerPending',
+      msgBannerReview: 'bannerReview',
+      msgBannerActive: 'bannerActive',
+      msgBannerLocked: 'bannerLocked',
+      msgStage2Gate: 'stage2Gate',
+      msgCompletion: 'completion',
+    };
+    for (const [id, key] of Object.entries(messageMap)) setValue(id, settings.messages[key]);
+    const list = $('#statusList');
+    if (list) {
+      list.innerHTML = state.statuses.map((status) => `
+        <div class="row" style="justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.07)">
+          <span class="badge badge-${e(status.tone)}"><span class="dot"></span>${e(status.label)}</span>
+          <span class="muted tiny">${status.stock ? 'Stock' : 'Custom'}</span>
+          ${status.stock ? '' : `<button class="icon-btn" type="button" data-delete-status="${status.id}" title="Delete label">${icon('trash')}</button>`}
+        </div>`).join('');
+    }
+  }
+
+  async function saveBilling(event) {
+    event.preventDefault();
+    const button = event.target.querySelector('button[type="submit"]');
+    const plans = {};
+    document.querySelectorAll('[data-plan-price]').forEach((input) => {
+      plans[input.dataset.planPrice] = {
+        price: Number(input.value),
+        description: document.querySelector(`[data-plan-desc="${input.dataset.planPrice}"]`).value,
+      };
+    });
+    window.APIPS.setLoading(button, true, 'Saving…');
+    try {
+      await api('/api/admin/settings', {
+        method: 'PUT',
+        body: {
+          currency: $('#settingCurrency').value.trim(),
+          plans,
+          security: {
+            name: $('#settingSecurityName').value.trim(),
+            price: Number($('#settingSecurityPrice').value),
+            description: $('#settingSecurityDesc').value.trim(),
+          },
+          wallets: {
+            trc20: $('#walletTrc20').value.trim(),
+            erc20: $('#walletErc20').value.trim(),
+            bank: $('#walletBank').value.trim(),
+          },
+        },
+      });
+      await loadAll(true);
+      toast('Plans and charges saved.', 'success');
+    } catch (err) { toast(err.message || 'Could not save plans.', 'error'); }
+    finally { window.APIPS.setLoading(button, false); }
+  }
+
+  async function saveMessages(event) {
+    event.preventDefault();
+    const button = event.target.querySelector('button[type="submit"]');
+    window.APIPS.setLoading(button, true, 'Saving…');
+    try {
+      await api('/api/admin/settings', {
+        method: 'PUT',
+        body: { messages: {
+          bannerPending: $('#msgBannerPending').value,
+          bannerReview: $('#msgBannerReview').value,
+          bannerActive: $('#msgBannerActive').value,
+          bannerLocked: $('#msgBannerLocked').value,
+          stage2Gate: $('#msgStage2Gate').value,
+          completion: $('#msgCompletion').value,
+        } },
+      });
+      await loadAll(true);
+      toast('Subscriber messages saved.', 'success');
+    } catch (err) { toast(err.message || 'Could not save messages.', 'error'); }
+    finally { window.APIPS.setLoading(button, false); }
+  }
+
+  async function createCustomStatus(event) {
+    event.preventDefault();
+    const label = $('#statusLabel').value.trim();
+    if (!label) return toast('Enter a label.', 'error');
+    const button = event.target.querySelector('button[type="submit"]');
+    window.APIPS.setLoading(button, true, 'Adding…');
+    try {
+      await api('/api/admin/statuses', { method: 'POST', body: { label, tone: $('#statusTone').value } });
+      event.target.reset();
+      await loadAll(true);
+      toast('Custom status label added.', 'success');
+    } catch (err) { toast(err.message || 'Could not add label.', 'error'); }
+    finally { window.APIPS.setLoading(button, false); }
+  }
+
+  async function deleteCustomStatus(id) {
+    if (!(await window.APIPS.confirm({ title: 'Delete custom label?', message: 'Users with this label will revert to their stock status badge.', confirmLabel: 'Delete', danger: true }))) return;
+    try {
+      await api(`/api/admin/statuses/${id}`, { method: 'DELETE', body: {} });
+      await loadAll(true);
+      toast('Custom label deleted.', 'success');
+    } catch (err) { toast(err.message || 'Could not delete label.', 'error'); }
+  }
+
   function renderLogs() {
     const q = ($('#logSearch') && $('#logSearch').value.trim().toLowerCase()) || '';
     let logs = state.logs;
@@ -533,6 +726,94 @@
 
   function findLicense(id) {
     return state.licenses.find((license) => license.id === id);
+  }
+
+  function openStatusModal(userId) {
+    const user = findUser(userId);
+    if (!user) return;
+    const stock = state.statuses.filter((status) => status.stock);
+    const custom = state.statuses.filter((status) => !status.stock);
+    modal({
+      title: `Access & label · ${user.email}`,
+      subtitle: 'Stock statuses change access. Custom labels only change the displayed badge.',
+      body: `
+        <div class="label">Stock status</div>
+        <div class="modal-actions-grid" style="margin-bottom:14px">
+          ${stock.map((status) => `<button class="btn ${status.key === user.status ? 'btn-success' : 'btn-ghost'}" type="button" data-stock-status="${e(status.key)}">${e(status.label)}</button>`).join('')}
+        </div>
+        <div class="label">Custom label</div>
+        <div class="modal-actions-grid">
+          ${custom.length ? custom.map((status) => `<button class="btn btn-ghost" type="button" data-custom-status="${status.id}">${e(status.label)}</button>`).join('') : '<span class="muted tiny">No custom labels yet. Add one in Settings.</span>'}
+          <button class="btn btn-ghost" type="button" data-custom-status="none">Clear custom label</button>
+        </div>`,
+    });
+    document.querySelectorAll('[data-stock-status]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api(`/api/admin/users/${userId}/status`, { method: 'POST', body: { status: btn.dataset.stockStatus } });
+          closeModal();
+          await loadAll(true);
+          toast('Access status updated.', 'success');
+        } catch (err) { toast(err.message || 'Could not update status.', 'error'); }
+      });
+    });
+    document.querySelectorAll('[data-custom-status]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const value = btn.dataset.customStatus;
+        try {
+          await api(`/api/admin/users/${userId}/custom-status`, {
+            method: 'POST',
+            body: { status_id: value === 'none' ? null : Number(value) },
+          });
+          closeModal();
+          await loadAll(true);
+          toast(value === 'none' ? 'Custom label cleared.' : 'Custom label assigned.', 'success');
+        } catch (err) { toast(err.message || 'Could not assign label.', 'error'); }
+      });
+    });
+  }
+
+  function openStage2Modal(userId) {
+    const user = findUser(userId);
+    if (!user) return;
+    const stage2 = user.stage2 || {};
+    modal({
+      title: `Step 2 · ${user.email}`,
+      subtitle: `${user.planName || 'No plan'} · current stage: ${user.currentStage}`,
+      body: `
+        <div class="detail-grid">
+          <div class="detail-item"><span>Stage 2 status</span><b>${e(String(stage2.status || 'WAITING').replace(/_/g, ' '))}</b></div>
+          <div class="detail-item"><span>Gate</span><b>${stage2.gateOpen ? 'Open' : 'Closed'}</b></div>
+          <div class="detail-item"><span>Reference</span><b class="mono">${e(stage2.ref || '—')}</b></div>
+          <div class="detail-item"><span>Amount</span><b>${stage2.amount ? `${e(stage2.currency || '')} ${(Number(stage2.amount) / 100).toFixed(2)}` : '—'}</b></div>
+        </div>
+        ${stage2.hasReceipt ? `<a class="btn btn-ghost btn-sm full mb-0" href="/api/admin/users/${user.id}/stage2/receipt" target="_blank" rel="noopener">${icon('receipt')} View upgrade receipt</a>` : ''}
+        <div class="modal-actions-grid mt-16">
+          <button class="btn btn-ghost" type="button" id="stage2Gate">${stage2.gateOpen ? 'Close gate' : 'Open gate'}</button>
+          <button class="btn btn-success" type="button" id="stage2Clear">${icon('check')} Approve upgrade</button>
+          <button class="btn btn-danger" type="button" id="stage2Reject">${icon('x')} Reject upgrade</button>
+        </div>`,
+    });
+    $('#stage2Gate').addEventListener('click', async () => {
+      try {
+        await api(`/api/admin/users/${user.id}/stage2/gate`, { method: 'POST', body: { open: !stage2.gateOpen } });
+        closeModal(); await loadAll(true); toast('Stage 2 gate updated.', 'success');
+      } catch (err) { toast(err.message || 'Could not update gate.', 'error'); }
+    });
+    $('#stage2Clear').addEventListener('click', async () => {
+      if (!(await window.APIPS.confirm({ title: 'Approve security upgrade?', message: 'This releases the APK download for this subscriber.', confirmLabel: 'Approve upgrade' }))) return;
+      try {
+        await api(`/api/admin/users/${user.id}/stage2/clear`, { method: 'POST', body: {} });
+        closeModal(); await loadAll(true); toast('Security upgrade approved. APK unlocked.', 'success');
+      } catch (err) { toast(err.message || 'Could not approve upgrade.', 'error'); }
+    });
+    $('#stage2Reject').addEventListener('click', async () => {
+      if (!(await window.APIPS.confirm({ title: 'Reject security upgrade?', message: 'The subscriber can submit a new proof.', confirmLabel: 'Reject', danger: true }))) return;
+      try {
+        await api(`/api/admin/users/${user.id}/stage2/reject`, { method: 'POST', body: {} });
+        closeModal(); await loadAll(true); toast('Security upgrade rejected.', 'success');
+      } catch (err) { toast(err.message || 'Could not reject upgrade.', 'error'); }
+    });
   }
 
   async function changeStatus(id, status) {

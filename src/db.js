@@ -28,6 +28,21 @@ db.exec(`
     receipt_file TEXT,
     receipt_name TEXT,
     payment_submitted_at TEXT,
+    payment_amount INTEGER,
+    payment_currency TEXT,
+    stage2_status TEXT NOT NULL DEFAULT 'WAITING',
+    stage2_gate_open INTEGER NOT NULL DEFAULT 0,
+    stage2_ref TEXT,
+    stage2_method TEXT,
+    stage2_receipt_file TEXT,
+    stage2_receipt_name TEXT,
+    stage2_submitted_at TEXT,
+    stage2_reviewed_at TEXT,
+    stage2_reviewed_by TEXT,
+    stage2_cleared_at TEXT,
+    stage2_amount INTEGER,
+    stage2_currency TEXT,
+    custom_status_id INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     last_login_at TEXT
@@ -102,6 +117,19 @@ db.exec(`
     resolved_by TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS custom_statuses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    tone TEXT NOT NULL DEFAULT 'slate',
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS paystack_payments (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     reference TEXT NOT NULL UNIQUE,
@@ -129,6 +157,33 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_paystack_email ON paystack_payments(email);
 `);
 
+function ensureColumns(table, columns) {
+  const existing = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
+  for (const [name, definition] of Object.entries(columns)) {
+    if (!existing.has(name)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    }
+  }
+}
+
+ensureColumns('users', {
+  payment_amount: 'INTEGER',
+  payment_currency: 'TEXT',
+  stage2_status: "TEXT NOT NULL DEFAULT 'WAITING'",
+  stage2_gate_open: 'INTEGER NOT NULL DEFAULT 0',
+  stage2_ref: 'TEXT',
+  stage2_method: 'TEXT',
+  stage2_receipt_file: 'TEXT',
+  stage2_receipt_name: 'TEXT',
+  stage2_submitted_at: 'TEXT',
+  stage2_reviewed_at: 'TEXT',
+  stage2_reviewed_by: 'TEXT',
+  stage2_cleared_at: 'TEXT',
+  stage2_amount: 'INTEGER',
+  stage2_currency: 'TEXT',
+  custom_status_id: 'INTEGER',
+});
+
 function nowIso() {
   return new Date().toISOString();
 }
@@ -136,6 +191,140 @@ function nowIso() {
 function addDaysIso(days, from = new Date()) {
   if (!days || Number(days) <= 0) return null;
   return new Date(from.getTime() + Number(days) * 86400000).toISOString();
+}
+
+const STOCK_STATUSES = [
+  { key: 'PENDING_PAYMENT', label: 'Pending payment', tone: 'amber', stock: true },
+  { key: 'UNDER_REVIEW', label: 'Under review', tone: 'blue', stock: true },
+  { key: 'ACTIVE_UNLOCKED', label: 'Active', tone: 'emerald', stock: true },
+  { key: 'LOCKED_SUSPENDED', label: 'Locked out', tone: 'red', stock: true },
+];
+
+const DEFAULT_MESSAGES = {
+  bannerPending: 'Complete the entry payment, then the security upgrade, to finish setup.',
+  bannerReview: 'Your entry payment proof is under review. Your license and download panel unlock after approval.',
+  bannerActive: 'Entry payment verified. Step 2 of 2: security upgrade required to finish setup.',
+  bannerLocked: 'Access locked. Contact support or complete the required payment to restore access.',
+  stage2Gate: 'Step 2 of 2: security upgrade required to finish setup. The APK is released only after this payment is verified.',
+  completion: 'Setup complete. Your license and security upgrade are active. The APK download is unlocked.',
+};
+
+const DEFAULT_SETTINGS = {
+  currency: 'USD',
+  plans: Object.fromEntries(
+    Object.values(config.PLANS).map((plan) => [
+      plan.id,
+      { price: plan.price, description: plan.tagline },
+    ])
+  ),
+  security: {
+    name: 'Security Upgrade',
+    price: 49,
+    description: 'Required to finish setup after the entry license.',
+  },
+  wallets: {
+    trc20: config.PAYMENT_METHODS.usdt_trc20.address,
+    erc20: config.PAYMENT_METHODS.usdt_erc20.address,
+    bank: '',
+  },
+  messages: { ...DEFAULT_MESSAGES },
+};
+
+let settingsCache = null;
+
+function deepMerge(base, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return base;
+  const out = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value && typeof value === 'object' && !Array.isArray(value) && base[key] && typeof base[key] === 'object') {
+      out[key] = deepMerge(base[key], value);
+    } else if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function getSettings() {
+  if (settingsCache) return settingsCache;
+  let stored = {};
+  try {
+    const row = db.prepare(`SELECT value FROM settings WHERE key = 'app'`).get();
+    if (row) stored = JSON.parse(row.value);
+  } catch {
+    stored = {};
+  }
+  settingsCache = deepMerge(DEFAULT_SETTINGS, stored);
+  return settingsCache;
+}
+
+function saveSettings(next) {
+  const merged = deepMerge(getSettings(), next);
+  db.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('app', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(JSON.stringify(merged), nowIso());
+  settingsCache = merged;
+  return merged;
+}
+
+function getPlanCatalog() {
+  const settings = getSettings();
+  return Object.values(config.PLANS).map((plan) => {
+    const override = settings.plans[plan.id] || {};
+    return {
+      ...plan,
+      price: Number(override.price ?? plan.price),
+      description: override.description || plan.tagline,
+    };
+  });
+}
+
+function getPaymentMethods() {
+  const settings = getSettings();
+  const methods = {
+    usdt_trc20: {
+      ...config.PAYMENT_METHODS.usdt_trc20,
+      address: settings.wallets.trc20 || config.PAYMENT_METHODS.usdt_trc20.address,
+    },
+    usdt_erc20: {
+      ...config.PAYMENT_METHODS.usdt_erc20,
+      address: settings.wallets.erc20 || config.PAYMENT_METHODS.usdt_erc20.address,
+    },
+  };
+  const bankAddress = settings.wallets.bank || (config.PAYMENT_METHODS.bank ? config.PAYMENT_METHODS.bank.address : '');
+  if (bankAddress) {
+    methods.bank = {
+      id: 'bank',
+      label: 'Bank transfer',
+      network: 'Bank transfer',
+      address: bankAddress,
+      hint: 'Use your registered email as the transfer reference, then submit the bank reference and receipt below.',
+    };
+  }
+  return methods;
+}
+
+function getCustomStatuses() {
+  return db.prepare('SELECT * FROM custom_statuses ORDER BY id ASC').all();
+}
+
+function getCustomStatus(id) {
+  if (!id) return null;
+  return db.prepare('SELECT * FROM custom_statuses WHERE id = ?').get(id);
+}
+
+function getStatusCatalog() {
+  return [
+    ...STOCK_STATUSES,
+    ...getCustomStatuses().map((status) => ({
+      key: `custom:${status.id}`,
+      id: status.id,
+      label: status.label,
+      tone: status.tone,
+      stock: false,
+    })),
+  ];
 }
 
 function logAction({ actorEmail = null, action, targetEmail = null, details = null, createdAt = null }) {
@@ -248,7 +437,10 @@ function userToPublic(row) {
     license = { ...license, key: null, keyMasked: `APIPS-••••-••••-${licenseRow.key_last4}` };
   }
   const resetRequest = getPendingResetRequest(row.id);
-  const plan = row.plan && Object.prototype.hasOwnProperty.call(config.PLANS, row.plan) ? config.PLANS[row.plan] : null;
+  const plan = row.plan ? getPlanCatalog().find((item) => item.id === row.plan) : null;
+  const customStatus = getCustomStatus(row.custom_status_id);
+  const stage2Cleared = row.stage2_status === 'CLEARED';
+  const currentStage = row.status !== 'ACTIVE_UNLOCKED' ? 'stage1' : stage2Cleared ? 'complete' : 'stage2';
   return {
     id: row.id,
     email: row.email,
@@ -261,7 +453,27 @@ function userToPublic(row) {
     paymentRef: row.payment_ref,
     receiptName: row.receipt_name,
     hasReceipt: Boolean(row.receipt_file),
+    paymentAmount: row.payment_amount,
+    paymentCurrency: row.payment_currency,
     paymentSubmittedAt: row.payment_submitted_at,
+    stage2: {
+      status: row.stage2_status || 'WAITING',
+      gateOpen: Boolean(row.stage2_gate_open),
+      ref: row.stage2_ref,
+      method: row.stage2_method,
+      receiptName: row.stage2_receipt_name,
+      hasReceipt: Boolean(row.stage2_receipt_file),
+      amount: row.stage2_amount,
+      currency: row.stage2_currency,
+      submittedAt: row.stage2_submitted_at,
+      reviewedAt: row.stage2_reviewed_at,
+      clearedAt: row.stage2_cleared_at,
+    },
+    currentStage,
+    stage2Cleared,
+    displayStatus: customStatus
+      ? { id: customStatus.id, label: customStatus.label, tone: customStatus.tone, custom: true }
+      : null,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
     license,
@@ -272,13 +484,17 @@ function userToPublic(row) {
 }
 
 function seed() {
+  if (!db.prepare(`SELECT 1 FROM settings WHERE key = 'app'`).get()) {
+    saveSettings({});
+  }
   const admin = db.prepare('SELECT * FROM users WHERE email = ?').get(config.ADMIN_EMAIL);
   const hash = bcrypt.hashSync(config.ADMIN_PASSWORD, 10);
   if (!admin) {
     const ts = nowIso();
     db.prepare(
-      `INSERT INTO users (email, password_hash, role, status, plan, created_at, updated_at)
-       VALUES (?, ?, 'admin', 'ACTIVE_UNLOCKED', 'lifetime', ?, ?)`
+      `INSERT INTO users
+        (email, password_hash, role, status, plan, stage2_status, stage2_gate_open, created_at, updated_at)
+       VALUES (?, ?, 'admin', 'ACTIVE_UNLOCKED', 'lifetime', 'CLEARED', 1, ?, ?)`
     ).run(config.ADMIN_EMAIL, hash, ts, ts);
     logAction({
       actorEmail: 'system',
@@ -287,7 +503,12 @@ function seed() {
       details: 'Initial administrator account created',
     });
     console.log(`[seed] Admin account created: ${config.ADMIN_EMAIL}`);
-  } else if (!bcrypt.compareSync(config.ADMIN_PASSWORD, admin.password_hash)) {
+  } else {
+    if (admin.role === 'admin' && (admin.stage2_status !== 'CLEARED' || !admin.stage2_gate_open)) {
+      db.prepare(`UPDATE users SET stage2_status = 'CLEARED', stage2_gate_open = 1 WHERE id = ?`).run(admin.id);
+    }
+  }
+  if (admin && !bcrypt.compareSync(config.ADMIN_PASSWORD, admin.password_hash)) {
     // Keep the env-configured password authoritative on boot (useful when rotating credentials).
     db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(hash, nowIso(), admin.id);
     console.log('[seed] Admin password updated from ADMIN_PASSWORD');
@@ -331,4 +552,12 @@ module.exports = {
   getPendingResetRequest,
   licenseToPublic,
   userToPublic,
+  getSettings,
+  saveSettings,
+  getPlanCatalog,
+  getPaymentMethods,
+  getStockStatuses: () => STOCK_STATUSES,
+  getCustomStatuses,
+  getCustomStatus,
+  getStatusCatalog,
 };

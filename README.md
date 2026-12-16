@@ -5,7 +5,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Express](https://img.shields.io/badge/Express-4-000000?logo=express&logoColor=white)](https://expressjs.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-embedded-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
-[![Tests](https://img.shields.io/badge/tests-81%20passing-10B981)](#test)
+[![Tests](https://img.shields.io/badge/tests-95%20passing-10B981)](#test)
 [![License](https://img.shields.io/badge/license-Proprietary-2563EB)](#license)
 
 A complete full-stack portal for **AUTO PIPS AI BOT (Scalping Edition)**: a mobile-first subscriber dashboard, an administrator command center, a cryptographic license activation engine, gated `.apk` distribution, and the `POST /api/v1/license/verify` endpoint used by the Android app on launch and every 15 minutes while trading.
@@ -45,11 +45,11 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 
 | Capability | What it does |
 | --- | --- |
-| **Subscriber portal** | Email/password registration, plan selection, Paystack checkout, manual USDT/bank fallback, license key reveal, self-activation, device binding, reset requests, and private APK download |
-| **Admin command center** | KPI cards, searchable subscribers, one-click unlock/lock/mark-pending, Paystack review queue, single and bulk license generation, force activation, HWID reset, revocation, APK version management, download logs, and audit trail |
+| **Subscriber portal** | Email/password registration, two-tier pricing, Paystack or manual entry payment, license key reveal, self-activation, device binding, reset requests, and a staged APK download with a 95% pause |
+| **Admin command center** | KPI cards, subscriber stage table, both payment review queues, gate controls, plans and charges manager, message editor, custom status labels, license vault, APK manager, download logs and audit trail |
 | **License engine** | `APIPS-XXXX-XXXX-XXXX` keys, HMAC lookup, AES-256-GCM encrypted vault copy, expiry, first-login binding, and device mismatch protection |
 | **Android gateway** | Public JSON verification endpoint with account, expiry, revocation, and HWID checks |
-| **Private distribution** | APK files live outside the static web root and stream only through an authenticated, status-gated route |
+| **Private distribution** | APK files live outside the static web root; the download route returns 403 until Stage 2 is cleared, so no APK bytes are served at 95% |
 | **Deployment** | Railway-ready Dockerfile, `/data` volume convention, health checks, one-command VPS installer, and a manual Caddy/systemd runbook |
 
 ---
@@ -69,6 +69,8 @@ The software and installer are free to run. The hosting is not.
 
 > **In plain terms:** Railway gets you online for month one with the trial credit. After that, a $5–10/month VPS is the cheaper long-term home. The installer automates the VPS setup; you only need a server, a DNS record if you want a custom domain, and the one command.
 
+Entry and security upgrade prices are business pricing, not hosting costs. Set them in **Admin → Settings**; the subscriber panel always shows both the entry price and the security upgrade price before payment.
+
 ---
 
 ## Screenshots
@@ -76,16 +78,20 @@ The software and installer are free to run. The hosting is not.
 These are portal previews from the Scalping Edition build, using test data and a clearly marked demo wallet. The seeded APK is a placeholder and has no in-app UI, so no APK screens are shown.
 
 <p align="center">
-  <img src="docs/screenshots/paystack-payment-mobile.png" alt="Paystack payment card and optional bank fallback on mobile" width="240">
+  <img src="docs/screenshots/paystack-payment-mobile.png" alt="Two-tier Paystack payment panel with disclosed security upgrade and optional bank fallback" width="240">
   <img src="docs/screenshots/license-vault-mobile.png" alt="License vault on a 412px mobile viewport" width="240">
-  <img src="docs/screenshots/apk-download-mobile.png" alt="Gated APK download module on a 412px mobile viewport" width="240">
+  <img src="docs/screenshots/apk-download-mobile.png" alt="95 percent paused APK download with the Step 2 security upgrade gate" width="240">
 </p>
 
-<p align="center"><em>Subscriber portal at 412px mobile width: Paystack checkout with the collapsed bank fallback, license vault with device binding, and the gated APK download module.</em></p>
+<p align="center"><em>Subscriber portal at 412px mobile width: disclosed entry plus security upgrade pricing, the 95% paused download with the Step 2 gate, and the license vault.</em></p>
 
 ![Admin command center at 1440px desktop width](docs/screenshots/admin-command-center.png)
 
-<p align="center"><em>Admin command center at 1440px desktop width: KPI cards, subscriber access table, and the Paystack review tab.</em></p>
+<p align="center"><em>Admin command center at 1440px desktop width: KPI cards, subscriber stage column, payment tabs and step controls.</em></p>
+
+![Admin settings at 1440px desktop width](docs/screenshots/admin-settings.png)
+
+<p align="center"><em>Admin settings: entry prices, security upgrade price, currency, wallets, subscriber messages and custom status labels.</em></p>
 
 ---
 
@@ -109,12 +115,14 @@ flowchart LR
     S -->|HTTPS session| R
     A -->|HTTPS admin session| R
     X -->|POST /api/v1/license/verify<br/>launch + every 15 minutes| R
-    X -.->|GET /api/v1/apk/download<br/>authenticated + status-gated| R
+    X -.->|GET /api/v1/apk/download<br/>403 until Stage 2 cleared| R
 
     R --> DB
     R --> APK
     R --> RCPT
 ```
+
+**Two tiers, one gate.** Stage 1 unlocks the license and the download panel. Stage 2 is the security upgrade. The browser simulates package preparation to 95% and pauses; the server still returns `403 STAGE2_REQUIRED` until an administrator clears Stage 2. No APK bytes are sent before that.
 
 **One volume, one writer.** The database and both private file directories live under the same persistent mount. On Railway that mount is `/data`; on the VPS it is `/var/lib/autopips` (`data/` for SQLite, `storage/` for APKs and receipts). SQLite is a single-file database, so run **one replica only**. Do not scale this service horizontally or run Railway and the VPS against separate copies of the same database at the same time.
 
@@ -124,50 +132,79 @@ The container entrypoint starts as root only long enough to create `/data/storag
 
 ## Status model
 
-| Status | Badge | Portal behavior | License / APK | Android verification |
-| --- | --- | --- | --- | --- |
-| `PENDING_PAYMENT` | 🟡 Pending | Shows Paystack checkout, optional bank fallback, and locked license/APK panels | No key sent to the browser; both locked | No key exists yet |
-| `UNDER_REVIEW` | 🔵 Review | Manual payment proof under admin review; license/APK stay locked | No key sent to the browser; both locked | Denied as `ACCOUNT_UNDER_REVIEW` |
-| `ACTIVE_UNLOCKED` | 🟢 Active | Payment verified by Paystack or an administrator; license vault and APK download open | Key visible; activation and download enabled | Valid when license is active and device matches |
-| `LOCKED_SUSPENDED` | 🔴 Locked | Shows red lock banner and Paystack/manual restoration form | Key hidden; download blocked; live sessions ended | Denied as `ACCOUNT_LOCKED_SUSPENDED` |
+The portal has **two independent layers**: the account/Stage 1 status, and the Stage 2 security-upgrade status. Both are shown on the subscriber record.
 
-Paystack `charge.success` can move a pending account directly to `ACTIVE_UNLOCKED`; manual proofs move to `UNDER_REVIEW`. A locked account is never auto-unlocked by a Paystack event; it is queued for admin review.
+### Stage 1 — entry payment and license
 
-Exact subscriber banner copy:
+| Status | Badge | Portal behavior | License / APK |
+| --- | --- | --- | --- |
+| `PENDING_PAYMENT` | 🟡 Pending | Shows disclosed entry + security upgrade pricing, Paystack/manual payment panel | No key sent; both locked |
+| `UNDER_REVIEW` | 🔵 Review | Manual entry proof under admin review | No key sent; both locked |
+| `ACTIVE_UNLOCKED` | 🟢 Active | Entry verified by Paystack or admin; license vault and download panel open, but APK remains gated | Key visible; activation enabled; download starts the 95% simulation |
+| `LOCKED_SUSPENDED` | 🔴 Locked | Red lock banner; Paystack/manual restoration form | Key hidden; download blocked; live sessions ended |
 
-- **PENDING_PAYMENT:** “Incomplete Payment” — complete payment with Paystack or submit a manual transaction reference to unlock the APK and License Key.
-- **UNDER_REVIEW:** “Payment Under Verification” — admin is reviewing the payment proof; license and APK unlock shortly.
-- **ACTIVE_UNLOCKED:** “Access Granted — Payment Verified” — license vault and private APK build are unlocked.
-- **LOCKED_SUSPENDED:** “Access Locked” — account locked by the administrator due to an incomplete payment or expired plan; complete a Paystack payment or contact support.
+### Stage 2 — security upgrade
+
+| Stage 2 status | Meaning | APK access |
+| --- | --- | --- |
+| `WAITING` | Gate is closed or not yet released | 403 `STAGE2_REQUIRED` |
+| `AVAILABLE` | Gate is open; the subscriber can submit the upgrade proof | 403 `STAGE2_REQUIRED` |
+| `UNDER_REVIEW` | Upgrade proof is in the admin queue | 403 `STAGE2_REQUIRED` |
+| `REJECTED` | Proof rejected; resubmission allowed | 403 `STAGE2_REQUIRED` |
+| `CLEARED` | Upgrade approved by admin | APK download allowed |
+
+`currentStage` is derived automatically: `stage1` before entry approval, `stage2` after entry approval, `complete` after Stage 2 clearance.
+
+Custom statuses are display labels with a badge colour. They do not change access; the stock account status and Stage 2 status remain the source of truth.
+
+Paystack `charge.success` can move a pending account directly to `ACTIVE_UNLOCKED` and opens the Stage 2 gate, but it never clears Stage 2 or serves the APK. Manual entry proofs move to `UNDER_REVIEW`. A locked account is never auto-unlocked by a Paystack event; it is queued for admin review.
+
+Default subscriber copy (all editable in **Admin → Settings**):
+
+- **PENDING_PAYMENT:** “Incomplete Payment” — complete the entry payment, then the security upgrade, to finish setup.
+- **UNDER_REVIEW:** “Payment Under Verification” — the entry proof is under review; the license and download panel unlock after approval.
+- **ACTIVE_UNLOCKED:** “Access Granted — Payment Verified” — entry payment verified; Step 2 of 2 security upgrade required to finish setup.
+- **LOCKED_SUSPENDED:** “Access Locked” — complete the required payment or contact support.
+- **Step 2 gate:** “Step 2 of 2: security upgrade required to finish setup. The APK is released only after this payment is verified.”
+- **Completion:** “Setup complete. Your license and security upgrade are active. The APK download is unlocked.”
+
+> **No device security scan runs.** The 95% pause represents preparing the setup package and the outstanding Stage 2 payment. The default copy never claims that a scan detected a problem.
 
 ---
 
 ## Subscriber flow
 
 1. **Register** with email and password. The account starts as `PENDING_PAYMENT`; no license key is returned to the browser.
-2. **Pay with Paystack** using the same email as the account. The webhook verifies the transaction and unlocks automatically. Manual USDT, or optional bank transfer, remains available as a fallback; those payments stay `UNDER_REVIEW` until an admin approves them.
-3. **Wait for confirmation.** Paystack payments are verified server-side. Manual proofs show a review card with the submitted reference and receipt name.
-4. **Get unlocked.** Paystack unlocks the matched account after verification. For manual proof, an administrator clicks **Unlock**. Either path sets `ACTIVE_UNLOCKED` and issues a license if none exists.
-5. **Activate and install.** Copy the key, optionally click **Activate License Now**, then download the `.apk` from the portal. The first Android login can bind the device if portal activation left it unbound.
-6. **Heartbeat.** The Android app calls `POST /api/v1/license/verify` at launch and every 15 minutes. Any `valid: false` response should show the app's lock screen.
+2. **See the full cost before paying.** The payment panel shows the selected entry plan price, the security upgrade price, and the total for full setup.
+3. **Pay Stage 1** through Paystack using the registered email, or submit a manual USDT/optional bank proof. Paystack verifies automatically; manual proofs enter the Stage 1 review queue.
+4. **Entry approved.** The account becomes `ACTIVE_UNLOCKED`, the license key and download panel appear, and the Stage 2 gate opens. No APK is available yet.
+5. **Click download.** The progress bar runs smoothly to **95%**, pauses for one second, and reveals the **Step 2 of 2** security upgrade panel with its price and payment instructions. No APK bytes are streamed.
+6. **Pay Stage 2** with the configured wallet instructions and submit the reference and receipt. The proof enters the Stage 2 review queue.
+7. **Admin clears Stage 2.** The APK route starts serving the file; on an open subscriber page, polling resumes the bar from 95% to 100% and downloads the APK.
+8. **Heartbeat.** The Android app calls `POST /api/v1/license/verify` at launch and every 15 minutes. The response includes `stage2_cleared` for diagnostics.
 
 ---
 
 ## Admin command center
 
 - **KPI cards:** total subscribers, active and unlocked, pending payment (including under review), locked out, and active licenses.
-- **Subscriber table:** search by email, plan, transaction hash, or license key; filter by status; view receipt, license state, device count, and downloads.
-- **Access actions:** **Unlock**, **Lock out**, and **Mark pending**. Locking ends live browser sessions and immediately cuts off license verification and APK downloads.
-- **License vault:** generate and assign a 30-day, 90-day, 365-day, or lifetime key; bulk-generate standalone keys; force activate; reset device HWID; revoke a key; assign an unassigned key.
-- **APK manager:** upload builds, edit version tags and release notes, publish an active build, and review download logs.
-- **Paystack queue:** review activated payments, unknown emails, amount or currency mismatches, failed verification, and already-active accounts.
-- **Activity log:** every unlock, lock, payment submission, license generation/activation/revocation/expiry, device reset, APK upload, and download is timestamped with actor and target.
+- **Subscriber table:** search by email, plan, transaction hash, license key or custom label; see **Stage 1 / Stage 2 / Complete**, entry proof, license state and device count.
+- **Access actions:** **Unlock**, **Lock out**, **Mark pending**, and **Label**. Locking ends live browser sessions and cuts off verification and APK downloads.
+- **Step 2 controls:** open or close the gate, approve the security upgrade, reject a proof, and view the Stage 2 receipt.
+- **Payment queues:** separate Stage 1 entry proofs and Stage 2 security upgrade proofs.
+- **Plans & charges:** edit each entry plan price and description, the security upgrade name/price/description, currency and wallet addresses.
+- **Subscriber messages:** edit the pending, review, active and locked banner copy, the Step 2 gate copy and the completion copy.
+- **Status labels:** stock statuses plus custom labels with a badge colour, assignable from the subscriber table with one click.
+- **License vault:** generate and assign keys, bulk-generate, force activate, reset HWID, revoke, and assign standalone keys.
+- **APK manager:** upload builds, edit versions and notes, publish an active build, and review downloads.
+- **Paystack queue:** review activated payments, unknown emails, amount/currency mismatches, failed verification and already-active accounts.
+- **Activity log:** every stage change, gate toggle, stage 2 decision, payment, license, APK and settings event is timestamped.
 
 ---
 
 ## Paystack payments
 
-Subscribers can pay through the Paystack payment link. The webhook re-verifies the transaction with Paystack and unlocks the matching account automatically. Manual USDT proof submission remains available as a fallback, and bank instructions are an optional legacy fallback.
+Subscribers can pay the **entry tier** through the Paystack payment link. The webhook re-verifies the transaction with Paystack and unlocks the matching account and Stage 2 gate automatically. Paystack does not clear Stage 2 or bypass the APK gate. Stage 2 is paid through the configured wallet instructions and approved in **Admin → Payments**; this version does not use Paystack for Stage 2. Manual USDT proof submission remains available for Stage 1, and bank instructions are an optional legacy fallback.
 
 ### Payment flow
 
@@ -175,7 +212,7 @@ Subscribers can pay through the Paystack payment link. The webhook re-verifies t
 2. The browser opens `PAYSTACK_PAYMENT_LINK` in a new tab. The subscriber must use the **same email they registered with**.
 3. Paystack sends `charge.success` to `POST /api/v1/payments/paystack/webhook`.
 4. The server verifies the `x-paystack-signature` HMAC-SHA512 over the raw request body, then calls Paystack's `GET /transaction/verify/:reference` API instead of trusting the webhook payload.
-5. The amount and currency are matched to a plan in `PAYSTACK_PLAN_PRICES`. On a valid match, the account becomes `ACTIVE_UNLOCKED`, a license is issued, and an audit entry records the Paystack reference and plan.
+5. The amount and currency are matched to a plan in `PAYSTACK_PLAN_PRICES`. On a valid match, the account becomes `ACTIVE_UNLOCKED`, a license is issued, Stage 2 opens, and an audit entry records the Paystack reference and plan. The APK stays at 403 until Stage 2 is cleared.
 6. The unique Paystack reference makes the handler idempotent. Replays return `200` without issuing a second license.
 7. Unknown emails, wrong amounts, currency mismatches, locked accounts, and already-active accounts are recorded in the admin **Paystack** tab with `REVIEW` status instead of unlocking.
 
@@ -204,6 +241,8 @@ https://<your-domain>/api/v1/payments/paystack/webhook
 > **The email is the match key.** A payment from a different email is recorded for admin review, not automatically applied. Tell subscribers to use their registered email on the Paystack page.
 
 > **Amounts are in minor units.** `4900` means USD 49.00 when `PAYSTACK_CURRENCY=USD`. If your Paystack product is in another currency, set `PAYSTACK_CURRENCY` and `PAYSTACK_PLAN_PRICES` together. A mismatched amount or currency never unlocks an account.
+
+> **Plan price changes and Paystack.** Entry prices can be edited in **Admin → Settings**, but Paystack still charges the amount configured on the Paystack product. Keep the Paystack product amount and `PAYSTACK_PLAN_PRICES` aligned with the portal entry price, or the payment goes to admin review instead of auto-unlocking.
 
 ### Bank fallback
 
@@ -267,7 +306,13 @@ Content-Type: application/json
 
 ### `GET /api/v1/apk/download`
 
-Requires a valid portal session cookie and `status === "ACTIVE_UNLOCKED"`. Streams the active APK from private storage with `Content-Type: application/vnd.android.package-archive` and writes a download log row. Anonymous, unpaid, locked, revoked, or expired requests receive JSON errors and no file.
+Requires a valid portal session cookie, `status === "ACTIVE_UNLOCKED"`, and `stage2_status === "CLEARED"`. Before Stage 2 clearance it returns `403`:
+
+```json
+{"error":"STAGE2_REQUIRED","message":"Step 2 of 2: security upgrade required to finish setup. The APK is released after stage 2 is verified."}
+```
+
+Only after clearance does it stream the active APK from private storage with `Content-Type: application/vnd.android.package-archive` and write a download log row. Anonymous, unpaid, locked, revoked, expired, or Stage-2-pending requests receive JSON errors and no file bytes.
 
 ---
 
@@ -279,7 +324,8 @@ Requires a valid portal session cookie and `status === "ACTIVE_UNLOCKED"`. Strea
   - `key_last4` for masked display.
 - **Sessions** are random 256-bit tokens. Only a SHA-256 hash is stored in SQLite. Cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` when `NODE_ENV=production`.
 - **Secrets** come from environment variables. In development, a random `APP_SECRET` is generated once into `data/.app-secret`; production refuses to boot without `APP_SECRET` and `ADMIN_PASSWORD`. Placeholder values copied from `.env.example` are rejected.
-- **APK files** live outside the static directory. There is no public URL; the download route checks the live session, account status, and current license state.
+- **APK files** live outside the static directory. There is no public URL; the download route checks the live session, account status, license state, and Stage 2 clearance. It returns `403 STAGE2_REQUIRED` before Stage 2; the 95% progress pause is presentation only and never proxies file bytes.
+- **Stage 2 is server-enforced.** Admin approve/reject routes update the stage; the browser cannot clear the gate by calling the download endpoint or editing JavaScript.
 - **Paystack webhooks** verify HMAC-SHA512 over the raw body, re-verify the transaction with Paystack, match the payer email and amount, and use the unique reference as an idempotency key. Unmatched payments go to admin review, never auto-unlock.
 - **Payment receipts** are stored privately and served only to administrators.
 - **CSRF:** state-changing `/api` requests with a browser `Origin` header must be same-origin.
@@ -341,6 +387,8 @@ Open:
 
 - Subscriber portal: <http://localhost:3000/>
 - Admin command center: <http://localhost:3000/admin>
+
+On first login, open **Admin → Settings** to review the entry plan prices, security upgrade price, currency, wallets and subscriber copy. The code defaults are the Starter/Pro/Lifetime entries plus a **$49** security upgrade.
 
 ### Admin credentials
 
@@ -496,7 +544,9 @@ You should see `portal.db`, the `storage` directory, and the seeded `v2.5.0` pla
 2. Confirm the KPI cards show **0 subscribers**, **0 active licenses**, and **0 downloads** on a fresh database.
 3. Confirm the APK manager shows the seeded `v2.5.0` placeholder.
 4. Register a test subscriber, complete a Paystack test payment with that email, and confirm the account unlocks and the admin **Paystack** tab shows `ACTIVATED`.
-5. Submit a manual test proof as a second subscriber, unlock it, activate the license, and verify `POST /api/v1/license/verify` with the generated key and a test HWID.
+5. Open **Admin → Settings**, confirm the entry prices, security upgrade price, currency, wallets and default messages, then save. The subscriber payment panel must show both tier amounts and the total.
+6. Click the subscriber download button and confirm the bar pauses at **95%** with the Step 2 gate. Call `/api/v1/apk/download` directly and confirm it returns `403 STAGE2_REQUIRED`.
+7. Submit a Stage 2 proof, approve it from **Payments**, and confirm the APK download now succeeds. Verify `POST /api/v1/license/verify` returns `stage2_cleared: true`.
 
 ```bash
 curl -sS -X POST "$DOMAIN/api/v1/license/verify" \
@@ -562,13 +612,15 @@ Every runtime setting is optional in development unless marked required for prod
 | `BANK_INSTRUCTIONS` | No | No | *(empty)* | *(empty)* | Optional legacy bank fallback. Leave empty to hide the bank panel entirely. |
 | `SESSION_DAYS` | No | No | `7` | `7` | Browser session lifetime in days. |
 
+> Entry prices, the security upgrade price, currency, wallet addresses and subscriber messages are stored in the database and edited from **Admin → Settings**, not from environment variables. `BANK_INSTRUCTIONS` in `.env` is only the optional legacy fallback when the Settings wallet is empty.
+
 > `APP_SECRET` is not stored in the volume when `NODE_ENV=production`; it comes from the environment. Copy the exact same value from Railway to the VPS or existing license keys cannot be decrypted. `ADMIN_PASSWORD` can be changed, but `ADMIN_EMAIL` should stay the same unless you intend to create a separate administrator.
 
 ---
 
 ## VPS one-command installer
 
-Use this on a **fresh Ubuntu 22.04/24.04 or Debian 12 VPS**. It installs Node 24, Caddy, the app, the systemd service, the firewall, automatic security updates, and optional ntfy. It generates the secrets, writes a mode-600 `.env`, starts the service, checks HTTPS, and runs the 67-check core smoke suite against the live instance (the 14 Paystack webhook checks use a local mock and are skipped in this run).
+Use this on a **fresh Ubuntu 22.04/24.04 or Debian 12 VPS**. It installs Node 24, Caddy, the app, the systemd service, the firewall, automatic security updates, and optional ntfy. It generates the secrets, writes a mode-600 `.env`, starts the service, checks HTTPS, and runs the 81-check core smoke suite against the live instance (the 14 Paystack webhook checks use a local mock and are skipped in this run).
 
 ### The short version
 
@@ -644,7 +696,7 @@ sudo bash /tmp/autopips-install.sh --domain portal.example.com --acme-email you@
 3. It copies or clones the app, runs `npm ci --omit=dev`, and writes the mode-600 `.env`.
 4. It generates `APP_SECRET` and a strong `ADMIN_PASSWORD`, preserving them on re-runs.
 5. It installs the systemd unit, configures Caddy and ufw, starts the service, and waits for HTTPS.
-6. On a fresh database it snapshots `/var/lib/autopips`, runs the 67-check core smoke suite against the live service, then restores the snapshot so test subscribers and test APKs do not remain.
+6. On a fresh database it snapshots `/var/lib/autopips`, runs the 81-check core smoke suite against the live service, then restores the snapshot so test subscribers and test APKs do not remain.
 7. It prints the admin credentials once and saves them to `/root/autopips-credentials.txt`.
 
 If subscribers already exist, the installer skips the destructive live smoke suite automatically. You can also pass `--skip-smoke`.
@@ -659,8 +711,10 @@ sudo cat /root/autopips-credentials.txt
 
 1. Open `https://<your-domain>/admin`.
 2. Sign in with the printed admin email and password.
-3. Replace the placeholder `v2.5.0` APK from **APK manager** with the signed production build.
-4. If you left wallet placeholders, edit `/opt/autopips/.env`, then `sudo systemctl restart autopips`.
+3. Open **Settings** and set the entry plan prices, security upgrade price, currency, wallet addresses and subscriber messages.
+4. Replace the placeholder `v2.5.0` APK from **APK manager** with the signed production build.
+5. Run the two-stage check from the Railway first-boot list: 95% pause, `403 STAGE2_REQUIRED`, Stage 2 proof, admin clearance, APK download.
+6. If you prefer `.env` defaults, wallet placeholders can be set in `/opt/autopips/.env`; the admin Settings screen overrides them without a restart.
 
 ### Optional ntfy
 
@@ -982,24 +1036,28 @@ If the VPS has a blocking problem:
 npm test
 ```
 
-The suite boots an isolated server with temporary data/storage and covers 81 checks:
+The suite boots an isolated server with temporary data/storage and covers 95 checks:
 
 - registration, session persistence, and payment-proof upload
 - admin receipt access, unlock, lock, pending, and audit logging
 - automatic license issue, portal activation, and Android verification
+- entry approval opening the Stage 2 gate
+- direct APK endpoint blocked with `STAGE2_REQUIRED` before Stage 2, then allowed after clearance
+- Stage 2 proof review, admin approval, and license `stage2_cleared`
+- custom status assignment and edited message copy reaching the subscriber
 - device mismatch, device reset, and re-binding
 - gated APK download, APK upload, edit, and publish
 - Paystack signed webhook unlock and license issue, bad signature rejection, replay idempotency, wrong amount, and unknown email review
 - license revocation, expiry, and one-click renewal
 - bulk key generation
 
-The Paystack tests use an in-process mock verify API, so no live Paystack key or network payment is required. It prints `All 81 checks passed.` on success.
+The Paystack tests use an in-process mock verify API, so no live Paystack key or network payment is required. It prints `All 95 checks passed.` on success.
 
 ### Test the production container
 
-The image was verified with a bind-mounted `/data` directory and the 67-check core suite against the running container. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
+The image was verified with a bind-mounted `/data` directory and the 81-check core suite against the running container. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
 
-The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live 67-check core run can only be verified on a real VPS.
+The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live 81-check core run can only be verified on a real VPS.
 
 ```bash
 docker build -t auto-pips-portal .
@@ -1020,7 +1078,7 @@ docker run -d --name apips-test \
 curl -fsS http://127.0.0.1:3199/api/health
 ```
 
-The container check uses the 67-check core suite. The 14 Paystack webhook checks use an in-process mock and run in the local `npm test` flow; add the `PAYSTACK_*` variables to the `docker run` command if you also want the card UI visible in the container.
+The container check uses the 81-check core suite. The 14 Paystack webhook checks use an in-process mock and run in the local `npm test` flow; add the `PAYSTACK_*` variables to the `docker run` command if you also want the card UI visible in the container.
 
 Run the suite against that container:
 
@@ -1042,13 +1100,13 @@ curl -fsS http://127.0.0.1:3199/api/health
 ## Project structure
 
 ```text
-server.js                 Express app, Paystack webhook, auth, license, APK and admin routes
+server.js                 Express app, two-tier gate, Paystack webhook, license, APK and admin routes
 src/config.js             Env loading, plans, Paystack, wallets, generated local secrets
-src/db.js                 SQLite schema, seed, Paystack payments, audit logging
+src/db.js                 SQLite schema, settings, statuses, stage 2, audit logging
 src/crypto.js             Key generation, HMAC lookup, AES-GCM vault copy
 src/demo-apk.js           Generates the local-only placeholder APK (not committed)
 public/                   Mobile-first portal, admin console, design system and JS
-scripts/smoke-test.js     End-to-end test (81 assertions)
+scripts/smoke-test.js     End-to-end test (95 assertions)
 scripts/vps-install.sh    One-command Ubuntu/Debian VPS installer
 scripts/vps-uninstall.sh  Reversible VPS uninstaller
 docs/screenshots/         README preview images
@@ -1071,7 +1129,8 @@ storage/receipts/         Private payment receipts (git-ignored)
 | POST | `/api/auth/login` | public | Session login |
 | POST | `/api/auth/logout` | session | Destroy session |
 | GET | `/api/me` | session | Current user, license, APK metadata, config |
-| POST | `/api/payment/submit` | session | Plan, method, tx hash, receipt upload |
+| POST | `/api/payment/submit` | session | Stage 1 plan, method, tx hash, receipt upload |
+| POST | `/api/payment/stage2/submit` | session | Stage 2 security upgrade proof |
 | POST | `/api/license/activate` | session | Portal self-activation |
 | POST | `/api/license/device-reset-request` | session | Ask admin to clear HWID |
 | GET | `/api/apk/latest` | session | Active build metadata |
@@ -1081,7 +1140,15 @@ storage/receipts/         Private payment receipts (git-ignored)
 | GET | `/api/admin/stats` | admin | KPI counters |
 | GET | `/api/admin/users` | admin | Search/filter subscribers |
 | POST | `/api/admin/users/:id/status` | admin | Unlock / lock / mark pending |
-| GET | `/api/admin/users/:id/receipt` | admin | Private receipt viewer |
+| GET | `/api/admin/payment-queue` | admin | Stage 1 and Stage 2 review queues |
+| POST | `/api/admin/users/:id/stage2/gate` | admin | Open/close the security upgrade gate |
+| POST | `/api/admin/users/:id/stage2/clear` | admin | Approve Stage 2 and unlock APK |
+| POST | `/api/admin/users/:id/stage2/reject` | admin | Reject Stage 2 proof |
+| GET | `/api/admin/users/:id/stage2/receipt` | admin | Stage 2 receipt viewer |
+| POST | `/api/admin/users/:id/custom-status` | admin | Assign a custom label |
+| GET/PUT | `/api/admin/settings` | admin | Plans, charges, messages, wallets |
+| POST/DELETE | `/api/admin/statuses` | admin | Create/delete custom status labels |
+| GET | `/api/admin/users/:id/receipt` | admin | Private entry receipt viewer |
 | POST | `/api/admin/users/:id/reset-device` | admin | Clear HWID |
 | GET | `/api/admin/licenses` | admin | License vault |
 | POST | `/api/admin/licenses/generate` | admin | Single/assigned/bulk keys |

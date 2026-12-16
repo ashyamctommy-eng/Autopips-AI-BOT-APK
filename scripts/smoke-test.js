@@ -250,6 +250,8 @@ async function main() {
     const me2 = await user.request('/api/me');
     check('subscriber now sees the license key', me2.data.user.license && me2.data.user.license.key === unlocked.data.autoLicense);
     check('license starts READY_TO_ACTIVATE', me2.data.user.license.status === 'READY_TO_ACTIVATE');
+    check('stage 2 gate opens after entry approval', me2.data.user.stage2.status === 'AVAILABLE' && me2.data.user.stage2.gateOpen === true);
+    check('subscriber is on stage 2 of 2', me2.data.user.currentStage === 'stage2');
 
     /* ---------------- portal activation ---------------- */
     const activated = await user.request('/api/license/activate', { method: 'POST', body: {} });
@@ -282,14 +284,61 @@ async function main() {
     });
     check('unknown key is denied', verifyBad.data.valid === false && verifyBad.data.reason === 'INVALID_KEY');
 
-    /* ---------------- gated APK download ---------------- */
+    /* ---------------- server-enforced stage 2 gate ---------------- */
+    const blockedStage2 = await user.request('/api/v1/apk/download');
+    check('APK endpoint is blocked until stage 2 is cleared', blockedStage2.status === 403 && blockedStage2.data.error === 'STAGE2_REQUIRED');
+
+    const stage2Payment = new FormData();
+    stage2Payment.append('payment_method', 'usdt_trc20');
+    stage2Payment.append('tx_ref', '0xSTAGE2SMOKE1234567890');
+    stage2Payment.append('receipt', new Blob([receiptPng], { type: 'image/png' }), 'stage2-receipt.png');
+    const stage2Submitted = await user.request('/api/payment/stage2/submit', { method: 'POST', body: stage2Payment });
+    check('stage 2 proof submits and enters review', stage2Submitted.status === 200 && stage2Submitted.data.user.stage2.status === 'UNDER_REVIEW');
+
+    const stage2Queue = await admin.request('/api/admin/payment-queue');
+    check('stage 2 review queue contains the subscriber', stage2Queue.data.stage2.some((entry) => entry.id === found.id));
+    const stage2Receipt = await admin.request(`/api/admin/users/${found.id}/stage2/receipt`, { raw: true });
+    check('admin can view the stage 2 receipt', stage2Receipt.status === 200 && stage2Receipt.buffer.length > 0);
+
+    const stage2Cleared = await admin.request(`/api/admin/users/${found.id}/stage2/clear`, { method: 'POST', body: {} });
+    check('admin clears stage 2', stage2Cleared.status === 200 && stage2Cleared.data.user.stage2Cleared === true);
+    check('subscriber is complete after stage 2', stage2Cleared.data.user.currentStage === 'complete');
+
     const download1 = await user.request('/api/v1/apk/download', { raw: true });
-    check('active subscriber downloads the APK', download1.status === 200 && download1.buffer.length > 1024);
+    check('APK downloads after stage 2 clearance', download1.status === 200 && download1.buffer.length > 1024);
     check('download returns Android package type', (download1.headers.get('content-type') || '').includes('android.package-archive'));
 
     const anon = makeClient();
     const anonDownload = await anon.request('/api/v1/apk/download');
     check('anonymous APK download is refused', anonDownload.status === 401);
+
+    const verifyStage2 = await user.request('/api/v1/license/verify', {
+      method: 'POST',
+      body: { license_key: unlocked.data.autoLicense, device_hwid: 'android-smoke-hwid-0001' },
+    });
+    check('license verification reports stage 2 clearance', verifyStage2.data.valid === true && verifyStage2.data.stage2_cleared === true);
+
+    /* ---------------- custom status and editable copy ---------------- */
+    const custom = await admin.request('/api/admin/statuses', {
+      method: 'POST',
+      body: { label: 'VIP smoke', tone: 'emerald' },
+    });
+    check('admin creates a custom status label', custom.status === 201 && custom.data.status.label === 'VIP smoke');
+    const assigned = await admin.request(`/api/admin/users/${found.id}/custom-status`, {
+      method: 'POST',
+      body: { status_id: custom.data.status.id },
+    });
+    check('custom status is assigned to the subscriber', assigned.data.user.displayStatus.label === 'VIP smoke');
+    const customMe = await user.request('/api/me');
+    check('custom label reaches the subscriber record', customMe.data.user.displayStatus.label === 'VIP smoke');
+
+    const editedMessages = await admin.request('/api/admin/settings', {
+      method: 'PUT',
+      body: { messages: { stage2Gate: 'Edited gate copy: complete the security upgrade to finish setup.' } },
+    });
+    check('admin can edit the stage 2 gate copy', editedMessages.status === 200);
+    const copyMe = await user.request('/api/me');
+    check('edited copy reaches the subscriber config', copyMe.data.config.messages.stage2Gate.startsWith('Edited gate copy:'));
 
     /* ---------------- device reset ---------------- */
     const resetRequest = await user.request('/api/license/device-reset-request', {

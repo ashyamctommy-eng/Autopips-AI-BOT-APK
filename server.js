@@ -17,6 +17,14 @@ const {
   getLicenseForUser,
   licenseToPublic,
   userToPublic,
+  getSettings,
+  saveSettings,
+  getPlanCatalog,
+  getPaymentMethods,
+  getStockStatuses,
+  getCustomStatuses,
+  getCustomStatus,
+  getStatusCatalog,
 } = require('./src/db');
 const {
   generateLicenseKey,
@@ -252,10 +260,15 @@ function apkToPublic(row) {
 }
 
 function getPublicConfig() {
+  const settings = getSettings();
+  const methods = getPaymentMethods();
   return {
     brand: config.BRAND,
-    plans: Object.values(config.PLANS),
-    paymentMethods: Object.values(config.PAYMENT_METHODS).map((m) => ({
+    plans: getPlanCatalog(),
+    security: settings.security,
+    currency: settings.currency,
+    messages: settings.messages,
+    paymentMethods: Object.values(methods).map((m) => ({
       id: m.id,
       label: m.label,
       network: m.network,
@@ -304,7 +317,8 @@ function issueLicense({ userId = null, durationDays = 30, maxDevices = 1, create
 function findLicenseByKey(rawKey) {
   return db
     .prepare(
-      `SELECT l.*, u.email AS user_email, u.status AS user_status, u.role AS user_role
+      `SELECT l.*, u.email AS user_email, u.status AS user_status, u.role AS user_role,
+              u.stage2_status AS user_stage2_status
        FROM licenses l LEFT JOIN users u ON u.id = l.user_id
        WHERE l.key_hash = ?`
     )
@@ -489,16 +503,19 @@ async function paystackWebhook(req, res) {
     return res.json({ status: true, recorded: 'REVIEW' });
   }
 
-  const plan = config.PLANS[planId];
+  const plan = getPlanCatalog().find((item) => item.id === planId);
   const now = nowIso();
   try {
     db.exec('BEGIN IMMEDIATE');
     db.prepare(
       `UPDATE users SET
         status = 'ACTIVE_UNLOCKED', plan = ?, payment_method = 'Paystack',
-        payment_ref = ?, payment_submitted_at = ?, updated_at = ?
+        payment_ref = ?, payment_amount = ?, payment_currency = ?,
+        payment_submitted_at = ?, stage2_gate_open = 1,
+        stage2_status = CASE WHEN stage2_status = 'CLEARED' THEN 'CLEARED' ELSE 'AVAILABLE' END,
+        updated_at = ?
        WHERE id = ?`
-    ).run(planId, reference, now, now, user.id);
+    ).run(planId, reference, verifiedAmount, verifiedCurrency, now, now, user.id);
     db.prepare(
       `UPDATE licenses SET status = 'REVOKED' WHERE user_id = ? AND status != 'REVOKED'`
     ).run(user.id);
@@ -673,13 +690,13 @@ app.post('/api/payment/submit', requireUser, uploadReceipt.single('receipt'), (r
       return res.status(409).json({ error: 'ALREADY_ACTIVE', message: 'Your account is already unlocked.' });
     }
     const planId = text(req.body?.plan, 30).toLowerCase();
-    const plan = hasOwn(config.PLANS, planId) ? config.PLANS[planId] : null;
+    const plan = getPlanCatalog().find((item) => item.id === planId);
     if (!plan) {
       cleanup();
       return res.status(400).json({ error: 'VALIDATION', message: 'Select a valid plan.' });
     }
     const methodId = text(req.body?.payment_method, 30).toLowerCase();
-    const method = hasOwn(config.PAYMENT_METHODS, methodId) ? config.PAYMENT_METHODS[methodId] : null;
+    const method = getPaymentMethods()[methodId];
     if (!method) {
       cleanup();
       return res.status(400).json({ error: 'VALIDATION', message: 'Select a payment method.' });
@@ -694,10 +711,12 @@ app.post('/api/payment/submit', requireUser, uploadReceipt.single('receipt'), (r
     }
 
     const previousReceipt = req.user.receipt_file;
+    const settings = getSettings();
     db.prepare(
       `UPDATE users SET
         status = 'UNDER_REVIEW', plan = ?, payment_method = ?, payment_ref = ?,
-        receipt_file = ?, receipt_name = ?, payment_submitted_at = ?, updated_at = ?
+        receipt_file = ?, receipt_name = ?, payment_submitted_at = ?,
+        payment_amount = ?, payment_currency = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       planId,
@@ -706,6 +725,8 @@ app.post('/api/payment/submit', requireUser, uploadReceipt.single('receipt'), (r
       req.file.filename,
       text(req.file.originalname, 200) || 'receipt',
       nowIso(),
+      Math.round(Number(plan.price) * 100),
+      settings.currency,
       nowIso(),
       req.user.id
     );
@@ -714,7 +735,77 @@ app.post('/api/payment/submit', requireUser, uploadReceipt.single('receipt'), (r
       actorEmail: req.user.email,
       action: 'PAYMENT_PROOF_SUBMITTED',
       targetEmail: req.user.email,
-      details: `${plan.name} ($${plan.price}) via ${method.label}; ref ${ref}`,
+      details: `${plan.name} (${settings.currency} ${Number(plan.price).toFixed(2)}) via ${method.label}; ref ${ref}`,
+    });
+    res.json({ user: userToPublic(getUserRow(req.user.id)) });
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Subscriber: stage 2 security upgrade proof                          */
+/* ------------------------------------------------------------------ */
+
+app.post('/api/payment/stage2/submit', requireUser, uploadReceipt.single('receipt'), (req, res) => {
+  const cleanup = () => req.file && removeReceiptFile(req.file.filename);
+  try {
+    if (req.user.role !== 'user') {
+      cleanup();
+      return res.status(400).json({ error: 'ADMIN_ACCOUNT', message: 'Administrator accounts do not submit payments.' });
+    }
+    if (req.user.status !== 'ACTIVE_UNLOCKED') {
+      cleanup();
+      return res.status(403).json({ error: 'STAGE1_REQUIRED', message: 'Stage 1 must be active before the security upgrade.' });
+    }
+    if (!req.user.stage2_gate_open) {
+      cleanup();
+      return res.status(403).json({ error: 'GATE_CLOSED', message: 'The security upgrade gate is not open yet. Contact support.' });
+    }
+    if (!['AVAILABLE', 'REJECTED'].includes(req.user.stage2_status)) {
+      cleanup();
+      return res.status(409).json({ error: 'STAGE2_NOT_AVAILABLE', message: 'The security upgrade is not ready for a new proof.' });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'RECEIPT_REQUIRED', message: 'Attach a screenshot of the security upgrade payment.' });
+    }
+    const methodId = text(req.body?.payment_method, 30).toLowerCase();
+    const method = getPaymentMethods()[methodId];
+    if (!method) {
+      cleanup();
+      return res.status(400).json({ error: 'VALIDATION', message: 'Select a payment method.' });
+    }
+    const ref = text(req.body?.tx_ref, 160);
+    if (ref.length < 6) {
+      cleanup();
+      return res.status(400).json({ error: 'VALIDATION', message: 'Enter the transaction ID or hash (at least 6 characters).' });
+    }
+    const settings = getSettings();
+    const previous = req.user.stage2_receipt_file;
+    db.prepare(
+      `UPDATE users SET
+        stage2_status = 'UNDER_REVIEW', stage2_ref = ?, stage2_method = ?,
+        stage2_receipt_file = ?, stage2_receipt_name = ?, stage2_submitted_at = ?,
+        stage2_amount = ?, stage2_currency = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      ref,
+      method.label,
+      req.file.filename,
+      text(req.file.originalname, 200) || 'receipt',
+      nowIso(),
+      Math.round(Number(settings.security.price) * 100),
+      settings.currency,
+      nowIso(),
+      req.user.id
+    );
+    if (previous && previous !== req.file.filename) removeReceiptFile(previous);
+    logAction({
+      actorEmail: req.user.email,
+      action: 'STAGE2_PROOF_SUBMITTED',
+      targetEmail: req.user.email,
+      details: `${settings.security.name} (${settings.currency} ${Number(settings.security.price).toFixed(2)}) via ${method.label}; ref ${ref}`,
     });
     res.json({ user: userToPublic(getUserRow(req.user.id)) });
   } catch (err) {
@@ -798,6 +889,14 @@ app.get('/api/v1/apk/download', requireUser, (req, res, next) => {
     return res.status(403).json({
       error: 'LOCKED',
       message: 'Access denied. Your account must be active and payment verified to download the APK.',
+    });
+  }
+  if (req.user.stage2_status !== 'CLEARED') {
+    return res.status(403).json({
+      error: 'STAGE2_REQUIRED',
+      message: 'Step 2 of 2: security upgrade required to finish setup. The APK is released after stage 2 is verified.',
+      stage2_status: req.user.stage2_status || 'WAITING',
+      stage2_gate_open: Boolean(req.user.stage2_gate_open),
     });
   }
   expireStaleLicenses();
@@ -918,6 +1017,7 @@ app.post(
           expires_at: expiresAt,
           activated_at: activatedAt,
           duration_days: row.duration_days,
+          stage2_cleared: row.user_stage2_status === 'CLEARED',
           message: 'License verified. Scalping engine unlocked.',
         });
       }
@@ -972,6 +1072,7 @@ app.post(
       expires_at: row.expires_at,
       activated_at: row.activated_at,
       duration_days: row.duration_days,
+      stage2_cleared: row.user_stage2_status === 'CLEARED',
       message: 'License verified. Scalping engine unlocked.',
     });
   }
@@ -1004,6 +1105,12 @@ app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
          AND (l.expires_at IS NULL OR l.expires_at > ?)`
     )
     .get(nowIso()).n;
+  const stage2Review = db
+    .prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'user' AND stage2_status = 'UNDER_REVIEW'`)
+    .get().n;
+  const stage2Complete = db
+    .prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'user' AND stage2_status = 'CLEARED'`)
+    .get().n;
   const totalDownloads = db.prepare('SELECT COUNT(*) AS n FROM downloads').get().n;
   const pendingResets = db
     .prepare(`SELECT COUNT(*) AS n FROM device_reset_requests WHERE status = 'PENDING'`)
@@ -1015,9 +1122,109 @@ app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
     underReview,
     locked,
     activeLicenses,
+    stage2Review,
+    stage2Complete,
     totalDownloads,
     pendingResets,
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin: plans, messages and custom statuses                          */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/admin/settings', requireUser, requireAdmin, (req, res) => {
+  res.json({
+    settings: getSettings(),
+    plans: getPlanCatalog(),
+    statuses: getStatusCatalog(),
+  });
+});
+
+app.put('/api/admin/settings', requireUser, requireAdmin, (req, res) => {
+  const current = getSettings();
+  const patch = {};
+  if (req.body?.plans !== undefined) {
+    if (!req.body.plans || typeof req.body.plans !== 'object' || Array.isArray(req.body.plans)) {
+      return res.status(400).json({ error: 'VALIDATION', message: 'plans must be an object.' });
+    }
+    patch.plans = {};
+    for (const plan of getPlanCatalog()) {
+      const input = req.body.plans[plan.id];
+      if (!input) continue;
+      const price = Number(input.price);
+      if (!Number.isFinite(price) || price < 1 || price > 100000) {
+        return res.status(400).json({ error: 'VALIDATION', message: `Invalid price for ${plan.name}.` });
+      }
+      patch.plans[plan.id] = {
+        price: Math.round(price * 100) / 100,
+        description: text(input.description ?? current.plans[plan.id].description, 300),
+      };
+    }
+  }
+  if (req.body?.security !== undefined) {
+    const price = Number(req.body.security.price);
+    if (!Number.isFinite(price) || price < 1 || price > 100000) {
+      return res.status(400).json({ error: 'VALIDATION', message: 'Invalid security upgrade price.' });
+    }
+    patch.security = {
+      name: text(req.body.security.name ?? current.security.name, 80) || 'Security Upgrade',
+      price: Math.round(price * 100) / 100,
+      description: text(req.body.security.description ?? current.security.description, 400),
+    };
+  }
+  if (req.body?.currency !== undefined) {
+    const currency = text(req.body.currency, 8).toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currency)) return res.status(400).json({ error: 'VALIDATION', message: 'Currency must be a 3-letter code.' });
+    patch.currency = currency;
+  }
+  if (req.body?.wallets !== undefined) {
+    patch.wallets = {
+      trc20: text(req.body.wallets.trc20, 200),
+      erc20: text(req.body.wallets.erc20, 200),
+      bank: text(req.body.wallets.bank, 1000),
+    };
+  }
+  if (req.body?.messages !== undefined) {
+    patch.messages = {};
+    for (const key of Object.keys(current.messages)) {
+      if (req.body.messages[key] !== undefined) {
+        patch.messages[key] = text(req.body.messages[key], 1200);
+      }
+    }
+  }
+  const saved = saveSettings(patch);
+  logAction({
+    actorEmail: req.user.email,
+    action: 'SETTINGS_UPDATED',
+    targetEmail: null,
+    details: 'Plans, messages or wallet settings updated',
+  });
+  res.json({ settings: saved, plans: getPlanCatalog(), statuses: getStatusCatalog() });
+});
+
+app.post('/api/admin/statuses', requireUser, requireAdmin, (req, res) => {
+  const label = text(req.body?.label, 40);
+  const tone = text(req.body?.tone, 20).toLowerCase();
+  if (!label) return res.status(400).json({ error: 'VALIDATION', message: 'Status label is required.' });
+  if (!['emerald', 'blue', 'amber', 'red', 'slate'].includes(tone)) {
+    return res.status(400).json({ error: 'VALIDATION', message: 'Choose a valid badge colour.' });
+  }
+  if (getCustomStatuses().some((status) => status.label.toLowerCase() === label.toLowerCase())) {
+    return res.status(409).json({ error: 'DUPLICATE', message: 'A custom status with that label already exists.' });
+  }
+  const result = db.prepare('INSERT INTO custom_statuses (label, tone, created_at) VALUES (?, ?, ?)').run(label, tone, nowIso());
+  logAction({ actorEmail: req.user.email, action: 'CUSTOM_STATUS_CREATED', targetEmail: null, details: `${label} (${tone})` });
+  res.status(201).json({ status: getCustomStatus(Number(result.lastInsertRowid)), statuses: getStatusCatalog() });
+});
+
+app.delete('/api/admin/statuses/:id', requireUser, requireAdmin, (req, res) => {
+  const status = getCustomStatus(Number(req.params.id));
+  if (!status) return res.status(404).json({ error: 'NOT_FOUND', message: 'Custom status not found.' });
+  db.prepare('UPDATE users SET custom_status_id = NULL WHERE custom_status_id = ?').run(status.id);
+  db.prepare('DELETE FROM custom_statuses WHERE id = ?').run(status.id);
+  logAction({ actorEmail: req.user.email, action: 'CUSTOM_STATUS_DELETED', targetEmail: null, details: status.label });
+  res.json({ ok: true, statuses: getStatusCatalog() });
 });
 
 /* ------------------------------------------------------------------ */
@@ -1044,7 +1251,7 @@ app.get('/api/admin/paystack-payments', requireUser, requireAdmin, (req, res) =>
       amount: row.amount,
       currency: row.currency,
       plan: row.plan,
-      planName: row.plan && hasOwn(config.PLANS, row.plan) ? config.PLANS[row.plan].name : null,
+      planName: row.plan ? (getPlanCatalog().find((plan) => plan.id === row.plan) || {}).name || null : null,
       reason: row.reason,
       createdAt: row.created_at,
       processedAt: row.processed_at,
@@ -1120,7 +1327,15 @@ app.post('/api/admin/users/:id/status', requireUser, requireAdmin, (req, res) =>
     return res.json({ user: userToPublic(target), unchanged: true });
   }
   const ts = nowIso();
-  db.prepare('UPDATE users SET status = ?, updated_at = ? WHERE id = ?').run(status, ts, target.id);
+  db.prepare('UPDATE users SET status = ?, custom_status_id = NULL, updated_at = ? WHERE id = ?').run(status, ts, target.id);
+  if (status === 'ACTIVE_UNLOCKED') {
+    db.prepare(
+      `UPDATE users SET
+        stage2_gate_open = 1,
+        stage2_status = CASE WHEN stage2_status = 'CLEARED' THEN 'CLEARED' ELSE 'AVAILABLE' END
+       WHERE id = ?`
+    ).run(target.id);
+  }
   if (status === 'LOCKED_SUSPENDED') {
     // Cut every live browser session immediately; the subscriber can sign in again to submit a new proof.
     db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target.id);
@@ -1135,7 +1350,7 @@ app.post('/api/admin/users/:id/status', requireUser, requireAdmin, (req, res) =>
           `UPDATE licenses SET status = 'REVOKED' WHERE user_id = ? AND status IN ('ACTIVE', 'READY_TO_ACTIVATE', 'EXPIRED')`
         ).run(target.id);
       }
-      const plan = target.plan && hasOwn(config.PLANS, target.plan) ? config.PLANS[target.plan] : config.PLANS.basic;
+      const plan = getPlanCatalog().find((item) => item.id === target.plan) || getPlanCatalog()[0];
       const issued = issueLicense({
         userId: target.id,
         durationDays: plan.durationDays,
@@ -1166,6 +1381,109 @@ app.post('/api/admin/users/:id/status', requireUser, requireAdmin, (req, res) =>
     details: text(req.body?.note, 300) || `Status changed from ${target.status} to ${status}`,
   });
   res.json({ user: userToPublic(getUserRow(target.id)), autoLicense });
+});
+
+app.get('/api/admin/payment-queue', requireUser, requireAdmin, (req, res) => {
+  const stage1 = db
+    .prepare(`SELECT * FROM users WHERE role = 'user' AND status = 'UNDER_REVIEW' ORDER BY updated_at ASC`)
+    .all()
+    .map(userToPublic);
+  const stage2 = db
+    .prepare(`SELECT * FROM users WHERE role = 'user' AND stage2_status = 'UNDER_REVIEW' ORDER BY stage2_submitted_at ASC`)
+    .all()
+    .map(userToPublic);
+  res.json({ stage1, stage2 });
+});
+
+app.post('/api/admin/users/:id/stage2/gate', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || target.role !== 'user') return res.status(404).json({ error: 'NOT_FOUND', message: 'Subscriber not found.' });
+  const open = toBool(req.body?.open);
+  db.prepare(
+    `UPDATE users SET stage2_gate_open = ?,
+      stage2_status = CASE
+        WHEN ? = 1 AND stage2_status = 'WAITING' THEN 'AVAILABLE'
+        ELSE stage2_status
+      END,
+      updated_at = ?
+     WHERE id = ?`
+  ).run(open ? 1 : 0, open ? 1 : 0, nowIso(), target.id);
+  logAction({
+    actorEmail: req.user.email,
+    action: open ? 'STAGE2_GATE_OPENED' : 'STAGE2_GATE_CLOSED',
+    targetEmail: target.email,
+    details: open ? 'Security upgrade gate opened' : 'Security upgrade gate closed',
+  });
+  res.json({ user: userToPublic(getUserRow(target.id)) });
+});
+
+app.post('/api/admin/users/:id/stage2/clear', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || target.role !== 'user') return res.status(404).json({ error: 'NOT_FOUND', message: 'Subscriber not found.' });
+  const ts = nowIso();
+  db.prepare(
+    `UPDATE users SET stage2_status = 'CLEARED', stage2_gate_open = 1,
+      stage2_reviewed_at = ?, stage2_reviewed_by = ?, stage2_cleared_at = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(ts, req.user.email, ts, ts, target.id);
+  logAction({
+    actorEmail: req.user.email,
+    action: 'STAGE2_CLEARED',
+    targetEmail: target.email,
+    details: `Security upgrade approved${target.stage2_ref ? ` · ref ${target.stage2_ref}` : ''}`,
+  });
+  res.json({ user: userToPublic(getUserRow(target.id)) });
+});
+
+app.post('/api/admin/users/:id/stage2/reject', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || target.role !== 'user') return res.status(404).json({ error: 'NOT_FOUND', message: 'Subscriber not found.' });
+  const note = text(req.body?.note, 300);
+  db.prepare(
+    `UPDATE users SET stage2_status = 'REJECTED', stage2_gate_open = 1,
+      stage2_reviewed_at = ?, stage2_reviewed_by = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(nowIso(), req.user.email, nowIso(), target.id);
+  logAction({
+    actorEmail: req.user.email,
+    action: 'STAGE2_REJECTED',
+    targetEmail: target.email,
+    details: note || `Security upgrade proof rejected${target.stage2_ref ? ` · ref ${target.stage2_ref}` : ''}`,
+  });
+  res.json({ user: userToPublic(getUserRow(target.id)) });
+});
+
+app.get('/api/admin/users/:id/stage2/receipt', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || !target.stage2_receipt_file) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'No stage 2 receipt on file.' });
+  }
+  const filePath = path.join(config.RECEIPT_DIR, path.basename(target.stage2_receipt_file));
+  if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'FILE_MISSING', message: 'Receipt file is missing.' });
+  const ext = path.extname(filePath).toLowerCase();
+  const type = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }[ext] || 'application/octet-stream';
+  res.setHeader('Content-Type', type);
+  res.setHeader('Content-Disposition', 'inline');
+  res.sendFile(filePath);
+});
+
+app.post('/api/admin/users/:id/custom-status', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || target.role !== 'user') return res.status(404).json({ error: 'NOT_FOUND', message: 'Subscriber not found.' });
+  const statusId = req.body?.status_id === null || req.body?.status_id === '' ? null : Number(req.body?.status_id);
+  if (statusId !== null) {
+    const status = getCustomStatus(statusId);
+    if (!status) return res.status(404).json({ error: 'NOT_FOUND', message: 'Custom status not found.' });
+  }
+  db.prepare('UPDATE users SET custom_status_id = ?, updated_at = ? WHERE id = ?').run(statusId, nowIso(), target.id);
+  const label = statusId ? getCustomStatus(statusId).label : 'stock status';
+  logAction({
+    actorEmail: req.user.email,
+    action: 'CUSTOM_STATUS_ASSIGNED',
+    targetEmail: target.email,
+    details: `Display status set to ${label}`,
+  });
+  res.json({ user: userToPublic(getUserRow(target.id)) });
 });
 
 app.get('/api/admin/users/:id/receipt', requireUser, requireAdmin, (req, res) => {
