@@ -3,6 +3,8 @@
   'use strict';
 
   const { icon, escape: e, api, toast, modal, closeModal } = window.APIPS;
+  const APK_DOWNLOAD_URL = '/api/v1/apk/download';
+  const DEVICE_KEY = 'apips_hardware_device_id_v1';
 
   const state = {
     user: null,
@@ -16,6 +18,17 @@
     stage2Method: 'usdt_trc20',
     downloadProgress: 0,
     downloadBusy: false,
+    deviceId: '',
+    customerId: '',
+    licenseInput: '',
+    activationHidden: false,
+    activationLoading: false,
+    activationErrors: { customer: '', license: '' },
+    installPrompt: null,
+    standalone: false,
+    runningVersion: null,
+    appActionMessage: '',
+    appBusy: '',
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -63,9 +76,70 @@
 
   /* ------------------------------------------------------------ boot */
 
+  function safeGet(key) {
+    try { return localStorage.getItem(key) || ''; } catch { return ''; }
+  }
+  function safeSet(key, value) {
+    try { localStorage.setItem(key, value); } catch {}
+  }
+  function userKey(base, email) {
+    return `${base}:${String(email || '').toLowerCase()}`;
+  }
+  function newDeviceId() {
+    const bytes = new Uint8Array(4);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < 4; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+    return `DEV-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+  }
+  function ensureDeviceId() {
+    let id = safeGet(DEVICE_KEY);
+    if (!/^DEV-[A-F0-9]{4}-[A-F0-9]{4}$/.test(id)) {
+      id = newDeviceId();
+      safeSet(DEVICE_KEY, id);
+    }
+    return id;
+  }
+  function normalizeLicense(raw) {
+    const cleaned = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!cleaned) return '';
+    if (cleaned.startsWith('APIPS')) {
+      const rest = cleaned.slice(5, 17);
+      const groups = ['APIPS'];
+      for (let i = 0; i < rest.length; i += 4) groups.push(rest.slice(i, i + 4));
+      return groups.join('-');
+    }
+    const cut = cleaned.slice(0, 16);
+    const groups = [];
+    for (let i = 0; i < cut.length; i += 4) groups.push(cut.slice(i, i + 4));
+    return groups.join('-');
+  }
+  function isValidLicense(key) {
+    return /^APIPS-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(key) || /^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(key);
+  }
+  function hydrateActivation() {
+    const user = state.user;
+    if (!user) return;
+    state.deviceId = ensureDeviceId();
+    state.customerId = safeGet(userKey('apips_customer_id_v1', user.email));
+    const serverKey = user.license && user.license.key ? user.license.key : '';
+    const storedKey = safeGet(userKey('apips_license_key_v1', user.email));
+    state.licenseInput = normalizeLicense(serverKey || storedKey);
+    const unlockedKey = safeGet(userKey('apips_unlocked_license_v1', user.email));
+    state.activationHidden = Boolean(user.status === 'ACTIVE_UNLOCKED' && state.licenseInput && unlockedKey === state.licenseInput);
+    state.standalone = Boolean(
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true
+    );
+    if (!state.runningVersion && state.apk) state.runningVersion = state.apk.version;
+  }
+
   async function init() {
     bindGlobalEvents();
     setupAuthTabs();
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();
+      state.installPrompt = event;
+    });
     const params = new URLSearchParams(window.location.search);
     if (params.get('tab') === 'register') switchAuth('register');
 
@@ -100,6 +174,7 @@
     if (data.user.plan && state.config && state.config.plans.some((p) => p.id === data.user.plan)) {
       state.selectedPlan = data.user.plan;
     }
+    hydrateActivation();
   }
 
   async function refresh() {
@@ -232,6 +307,7 @@
     $('#appView').addEventListener('click', handleAppClick);
     $('#appView').addEventListener('change', handleAppChange);
     $('#appView').addEventListener('submit', handleAppSubmit);
+    $('#appView').addEventListener('input', handleAppInput);
   }
 
   function handleAppClick(event) {
@@ -246,8 +322,32 @@
     const action = target.dataset.action;
     if (action === 'activate-license') return activateLicense(target);
     if (action === 'request-reset') return requestDeviceReset();
-    if (action === 'download-apk') {
-      startDownloadSimulation();
+    if (action === 'download-apk' || action === 'install-apk') {
+      handleInstallApk();
+      return;
+    }
+    if (action === 'copy-device-id') {
+      window.APIPS.copy(state.deviceId, 'Copied');
+      return;
+    }
+    if (action === 'paste-license') {
+      pasteLicense();
+      return;
+    }
+    if (action === 'unlock-device') {
+      unlockDevice();
+      return;
+    }
+    if (action === 'refresh-app') {
+      refreshApp();
+      return;
+    }
+    if (action === 'add-home') {
+      addToHome();
+      return;
+    }
+    if (action === 'fetch-updates') {
+      fetchUpdates();
       return;
     }
     if (action === 'goto-payment') {
@@ -293,10 +393,35 @@
     }
     if (action === 'show-stage2-form') {
       state.stage2Visible = true;
-      renderApk();
-      const panel = document.querySelector('.stage2-panel');
+      renderSetupCard();
+      const panel = document.querySelector('.setup-step2');
       if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
+    }
+  }
+
+  function handleAppInput(event) {
+    if (event.target.id === 'customerIdInput') {
+      state.customerId = event.target.value;
+      if (state.activationErrors.customer) {
+        state.activationErrors.customer = '';
+        const err = document.getElementById('customerError');
+        if (err) { err.textContent = ''; err.classList.remove('show'); }
+        event.target.setAttribute('aria-invalid', 'false');
+      }
+      updateUnlockButton();
+    }
+    if (event.target.id === 'licenseKeyInput') {
+      const normalized = normalizeLicense(event.target.value);
+      if (event.target.value !== normalized) event.target.value = normalized;
+      state.licenseInput = normalized;
+      if (state.activationErrors.license) {
+        state.activationErrors.license = '';
+        const err = document.getElementById('licenseError');
+        if (err) { err.textContent = ''; err.classList.remove('show'); }
+        event.target.setAttribute('aria-invalid', 'false');
+      }
+      updateUnlockButton();
     }
   }
 
@@ -380,34 +505,34 @@
     state.downloadBusy = true;
     state.stage2Visible = false;
     state.downloadProgress = 5;
-    renderApk();
+    renderSetupCard();
     setTimeout(() => {
       state.downloadProgress = 95;
-      renderApk();
+      renderSetupCard();
     }, 60);
     setTimeout(() => {
       if (state.user && state.user.stage2Cleared) {
         state.downloadProgress = 100;
-        renderApk();
+        renderSetupCard();
         setTimeout(() => {
           state.downloadBusy = false;
-          window.location.href = '/api/v1/apk/download';
+          triggerApkDownload();
         }, 1400);
         return;
       }
       state.downloadBusy = false;
       state.stage2Visible = true;
       state.downloadProgress = 95;
-      renderApk();
+      renderSetupCard();
     }, 2300);
   }
 
   function resumeDownloadAfterStage2() {
     if (!state.user || !state.user.stage2Cleared || state.downloadProgress !== 95) return;
     state.downloadProgress = 100;
-    renderApk();
+    renderSetupCard();
     setTimeout(() => {
-      window.location.href = '/api/v1/apk/download';
+      triggerApkDownload();
     }, 1400);
   }
 
@@ -475,14 +600,10 @@
     $('#headerEmail').textContent = state.user.email;
     $('#headerAvatar').textContent = window.APIPS.initials(state.user.email);
     $('#adminLink').hidden = state.user.role !== 'admin';
-    renderBanner();
-    renderLicense();
-    renderApk();
     renderPayment();
-    renderAccount();
-    const active = state.user.status === 'ACTIVE_UNLOCKED';
-    $('#accountPanel').className = active ? 'span-12' : 'span-5';
-    $('#accountPanel').classList.toggle('account-wide', active);
+    renderActivationCard();
+    renderSetupCard();
+    renderGetApp();
   }
 
   function renderBanner() {
@@ -816,6 +937,353 @@
         <div class="card-body">${body}</div>
         <div class="card-foot">${icon('shield')}<span>No public file URLs. Every download is authenticated and logged.</span></div>
       </div>`;
+  }
+
+  function renderActivationCard() {
+    const host = $('#activationCard');
+    const divider = $('#activationDivider');
+    if (!host) return;
+    if (state.activationHidden) {
+      host.innerHTML = '';
+      if (divider) divider.hidden = true;
+      return;
+    }
+    if (divider) divider.hidden = false;
+    const customer = state.customerId || '';
+    const license = state.licenseInput || '';
+    const canUnlock = Boolean(customer.trim() && isValidLicense(license) && !state.activationLoading);
+    const customerError = state.activationErrors.customer || '';
+    const licenseError = state.activationErrors.license || '';
+    host.innerHTML = `
+      <div class="activation-card">
+        <div class="activation-key-icon" aria-hidden="true">🔑</div>
+        <h2 class="activation-title">Device Activation Required</h2>
+        <p class="activation-sub">This installation is locked to this hardware device. Enter the <strong>Customer ID</strong> and license key supplied by admin.</p>
+        <div class="activation-device">
+          <div>
+            <div class="activation-device-label">Hardware Device ID</div>
+            <div class="activation-device-value" id="hardwareDeviceId">${e(state.deviceId)}</div>
+          </div>
+          <button class="activation-copy-btn" type="button" data-action="copy-device-id">Copy ID</button>
+        </div>
+        <div class="activation-field">
+          <label for="customerIdInput">Customer ID</label>
+          <input class="activation-input" id="customerIdInput" type="text" autocomplete="off" placeholder="Admin-issued Customer ID" value="${e(customer)}" aria-invalid="${customerError ? 'true' : 'false'}" aria-describedby="customerError">
+          <div class="activation-error${customerError ? ' show' : ''}" id="customerError" role="alert">${e(customerError)}</div>
+        </div>
+        <div class="activation-field">
+          <label for="licenseKeyInput">License Key</label>
+          <div class="activation-key-row">
+            <input class="activation-input mono" id="licenseKeyInput" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX-XXXX-XXXX" value="${e(license)}" aria-invalid="${licenseError ? 'true' : 'false'}" aria-describedby="licenseError">
+            <button class="activation-paste-btn" type="button" data-action="paste-license">Paste</button>
+          </div>
+          <div class="activation-error${licenseError ? ' show' : ''}" id="licenseError" role="alert">${e(licenseError)}</div>
+        </div>
+        <button class="activation-cta" id="unlockDeviceBtn" type="button" data-action="unlock-device" ${canUnlock ? '' : 'disabled'} aria-busy="${state.activationLoading ? 'true' : 'false'}">
+          ${state.activationLoading ? '<span class="spinner" aria-hidden="true"></span><span>Unlocking…</span>' : '<span>Unlock This Device</span>'}
+        </button>
+        <a class="activation-admin-link" href="/admin">Admin</a>
+      </div>`;
+  }
+
+  function updateUnlockButton() {
+    const btn = $('#unlockDeviceBtn');
+    if (!btn) return;
+    const canUnlock = Boolean((state.customerId || '').trim() && isValidLicense(state.licenseInput || '') && !state.activationLoading);
+    btn.disabled = !canUnlock;
+    btn.setAttribute('aria-busy', state.activationLoading ? 'true' : 'false');
+  }
+
+  async function unlockDevice() {
+    if (state.activationLoading) return;
+    const customer = state.customerId.trim();
+    const license = state.licenseInput;
+    state.activationErrors = { customer: '', license: '' };
+    if (!customer) {
+      state.activationErrors.customer = 'Enter the Customer ID supplied by admin.';
+      renderActivationCard();
+      $('#customerIdInput')?.focus();
+      return;
+    }
+    if (!isValidLicense(license)) {
+      state.activationErrors.license = 'Enter a valid license key in XXXX-XXXX-XXXX-XXXX format.';
+      renderActivationCard();
+      $('#licenseKeyInput')?.focus();
+      return;
+    }
+    if (state.user.license && state.user.license.key && license !== state.user.license.key) {
+      state.activationErrors.license = 'This license key does not match your account.';
+      renderActivationCard();
+      $('#licenseKeyInput')?.focus();
+      return;
+    }
+    state.activationLoading = true;
+    renderActivationCard();
+    const btn = $('#unlockDeviceBtn');
+    if (btn) btn.disabled = true;
+    try {
+      await api('/api/license/activate', { method: 'POST', body: {} });
+      safeSet(userKey('apips_customer_id_v1', state.user.email), customer);
+      safeSet(userKey('apips_license_key_v1', state.user.email), license);
+      safeSet(userKey('apips_unlocked_license_v1', state.user.email), license);
+      state.activationHidden = true;
+      state.activationLoading = false;
+      await refresh();
+      toast('Device unlocked.', 'success');
+    } catch (err) {
+      state.activationLoading = false;
+      state.activationErrors.license = err.message || 'Could not unlock this device.';
+      renderActivationCard();
+      $('#licenseKeyInput')?.focus();
+    }
+  }
+
+  async function pasteLicense() {
+    const input = $('#licenseKeyInput');
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('not available');
+      const text = await navigator.clipboard.readText();
+      state.licenseInput = normalizeLicense(text);
+      state.activationErrors.license = '';
+      if (input) input.value = state.licenseInput;
+      updateUnlockButton();
+    } catch {
+      state.activationErrors.license = 'Paste manually';
+      renderActivationCard();
+      $('#licenseKeyInput')?.focus();
+    }
+  }
+
+  async function triggerApkDownload() {
+    state.appActionMessage = '';
+    renderGetApp();
+    let response;
+    try {
+      response = await fetch(APK_DOWNLOAD_URL, { credentials: 'same-origin' });
+    } catch {
+      state.appActionMessage = 'Could not reach the APK download endpoint. Try again.';
+      renderGetApp();
+      toast(state.appActionMessage, 'error');
+      return;
+    }
+    if (!response.ok) {
+      let data = null;
+      try { data = await response.json(); } catch {}
+      state.appActionMessage = (data && data.message) || `Download failed (${response.status}).`;
+      renderGetApp();
+      toast(state.appActionMessage, 'error');
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'AUTO-PIPS-AI-BOT.apk';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 15000);
+    state.appActionMessage = '';
+    renderGetApp();
+    toast('APK download started.', 'success');
+  }
+
+  function renderSetupCard() {
+    const host = $('#setupExperience');
+    if (!host || !state.user) return;
+    const active = state.user.status === 'ACTIVE_UNLOCKED';
+    const stage2 = state.user.stage2 || {};
+    const cleared = Boolean(state.user.stage2Cleared);
+    const stage2Status = stage2.status || 'WAITING';
+    const progress = Number(state.downloadProgress || 0);
+    const visible = active && (progress > 0 || stage2Status === 'UNDER_REVIEW' || stage2Status === 'REJECTED' || (state.stage2Visible && !cleared));
+    if (!visible) { host.innerHTML = ''; return; }
+    const security = state.config.security || { name: 'Security Upgrade', price: 49 };
+    const currency = state.config.currency || 'USD';
+    const messages = state.config.messages || {};
+    const methods = state.config.paymentMethods || [];
+    const method = methods.find((m) => m.id === state.stage2Method) || methods[0];
+    const displayProgress = stage2Status === 'UNDER_REVIEW' && progress === 0 ? 95 : progress;
+    const showStage2Form = (state.stage2Visible || stage2Status === 'REJECTED') && stage2.gateOpen && ['AVAILABLE', 'REJECTED'].includes(stage2Status);
+    const securityPrice = formatPrice(security.price, currency);
+
+    let progressMarkup = '';
+    if (displayProgress > 0) {
+      progressMarkup = `
+        <div class="setup-progress">
+          <div class="setup-progress-top"><span>${displayProgress >= 100 ? 'Setup package ready' : displayProgress === 95 ? 'Preparing setup package · paused' : 'Preparing setup package'}</span><b>${displayProgress}%</b></div>
+          <div class="setup-bar"><span style="width:${displayProgress}%"></span></div>
+          <p>${displayProgress === 95 ? 'The download is paused at 95% while the security upgrade is completed.' : displayProgress >= 100 ? 'Finalizing the APK download…' : 'Verifying your license and preparing the private APK.'}</p>
+        </div>`;
+    }
+
+    let step2 = '';
+    if (cleared) {
+      step2 = `<div class="notice emerald">${icon('shield-check')}<span>${e(messages.completion || 'Setup complete. Your license and security upgrade are active. The APK download is unlocked.')}</span></div>`;
+    } else if (stage2Status === 'UNDER_REVIEW') {
+      step2 = `
+        <div class="setup-step2">
+          <div class="setup-step2-head"><span class="pill pill-amber">${icon('clock')} Step 2 review</span><b>${e(security.name)} · ${securityPrice}</b></div>
+          <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+          <div class="notice blue">${icon('clock')}<span>Your security upgrade proof is under review. The download stays paused at 95% until an administrator verifies it.</span></div>
+          <div class="payment-record mt-12">
+            <div class="record-row"><span>Method</span><b>${e(stage2.method || '—')}</b></div>
+            <div class="record-row"><span>Reference</span><b class="mono">${e(stage2.ref || '—')}</b></div>
+            <div class="record-row"><span>Receipt</span><b>${e(stage2.receiptName || '—')}</b></div>
+            <div class="record-row"><span>Submitted</span><b>${e(window.APIPS.fmtDateTime(stage2.submittedAt))}</b></div>
+          </div>
+        </div>`;
+    } else if (!stage2.gateOpen && stage2Status !== 'REJECTED') {
+      step2 = `
+        <div class="setup-step2">
+          <div class="setup-step2-head"><span class="pill pill-amber">${icon('lock')} Step 2 of 2</span><b>${e(security.name)} · ${securityPrice}</b></div>
+          <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+          <div class="notice amber">${icon('alert')}<span>The security upgrade gate is not open yet. Contact support if this does not change after approval.</span></div>
+        </div>`;
+    } else if (showStage2Form) {
+      step2 = `
+        <div class="setup-step2">
+          <div class="setup-step2-head"><span class="pill pill-amber">${icon('shield')} Step 2 of 2</span><b>${e(security.name)} · ${securityPrice}</b></div>
+          <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+          ${stage2Status === 'REJECTED' ? `<div class="notice red" style="margin-bottom:12px">${icon('alert')}<span>The previous security upgrade proof was rejected. Submit a new reference and receipt.</span></div>` : ''}
+          <div class="notice blue" style="margin-bottom:12px">${icon('card')}<span>Pay the security upgrade amount using one of the methods below, then submit the reference and receipt.</span></div>
+          <div class="method-tabs">
+            ${methods.map((m) => `<button class="method-tab ${m.id === state.stage2Method ? 'active' : ''}" type="button" data-action="select-stage2-method" data-method="${e(m.id)}">${e(m.label)}</button>`).join('')}
+          </div>
+          <div id="stage2WalletBox">${method ? walletMarkup(method) : ''}</div>
+          <form id="stage2Form" novalidate>
+            <div class="field">
+              <label for="stage2TxRef">Security upgrade transaction ID / hash</label>
+              <input class="activation-input mono" id="stage2TxRef" name="tx_ref" placeholder="0x… or transfer reference" maxlength="160" required>
+            </div>
+            <div class="field">
+              <label for="stage2ReceiptInput">Security upgrade receipt</label>
+              <label class="upload-zone" for="stage2ReceiptInput" id="stage2ReceiptZone">
+                <span class="upload-icon">${icon('upload')}</span>
+                <span class="upload-text"><b id="stage2ReceiptName">Upload security upgrade receipt</b><span>PNG, JPG or WEBP · max 6 MB</span></span>
+              </label>
+              <input type="file" id="stage2ReceiptInput" accept="image/png,image/jpeg,image/webp,image/gif" style="position:absolute;opacity:0;width:1px;height:1px" required>
+            </div>
+            <div class="pay-summary"><span>${e(security.name)} amount</span><b>${securityPrice}</b></div>
+            <button class="activation-cta" type="submit" data-submit-stage2>${icon('shield-check')} Submit security upgrade proof</button>
+          </form>
+        </div>`;
+    } else if (displayProgress === 95) {
+      step2 = `
+        <div class="setup-step2">
+          <div class="setup-step2-head"><span class="pill pill-amber">${icon('shield')} Step 2 of 2</span><b>${e(security.name)} · ${securityPrice}</b></div>
+          <p>${e(messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.')}</p>
+          <button class="activation-cta" type="button" data-action="show-stage2-form">Continue to ${e(security.name)}</button>
+        </div>`;
+    }
+
+    host.innerHTML = `
+      <div class="setup-card">
+        <div class="setup-head"><h3>Setup package</h3><span class="pill ${cleared ? 'pill-emerald' : 'pill-amber'}">${cleared ? 'Complete' : 'Step 2 of 2'}</span></div>
+        ${progressMarkup}
+        ${step2}
+      </div>`;
+  }
+
+  function renderGetApp() {
+    const host = $('#getAppBlock');
+    if (!host) return;
+    const standalone = Boolean(state.standalone);
+    const busy = state.appBusy;
+    const alert = state.appActionMessage;
+    host.innerHTML = `
+      <div class="get-app">
+        <div class="get-app-icon" aria-hidden="true">${icon('logo')}</div>
+        <h2 class="get-app-title">Get the app</h2>
+        <div class="get-app-stack">
+          <button class="get-app-btn blue" type="button" data-action="refresh-app">${icon('refresh')} ${busy === 'refresh' ? 'Refreshing…' : 'Refresh App'}</button>
+        </div>
+        <p class="get-app-microcopy">Refresh App reloads this web app with published changes, keeping your saved setup. Fetch Updates below checks the Android APK only.</p>
+        <div class="get-app-stack">
+          ${standalone ? '' : `<button class="get-app-btn dark" type="button" data-action="add-home">${icon('phone')} Add to Home Screen</button>`}
+          <button class="get-app-btn blue" type="button" data-action="install-apk">${icon('download')} Install APK</button>
+          <button class="get-app-btn white" type="button" data-action="fetch-updates">${icon('refresh')} ${busy === 'updates' ? 'Checking…' : 'Fetch Updates'}</button>
+        </div>
+        <p class="get-app-microcopy">Open the downloaded APK and approve Android's installation prompt. Online app changes appear after publication; a new phone icon needs an updated APK.</p>
+        <div class="get-app-alert${alert ? ' show' : ''}" id="getAppAlert" role="alert">${e(alert || '')}</div>
+      </div>`;
+  }
+
+  function handleInstallApk() {
+    if (state.downloadBusy) return;
+    if (!state.user || state.user.status !== 'ACTIVE_UNLOCKED') {
+      triggerApkDownload();
+      return;
+    }
+    startDownloadSimulation();
+  }
+
+  async function refreshApp() {
+    if (state.appBusy) return;
+    state.appBusy = 'refresh';
+    renderGetApp();
+    let scripts = [];
+    try {
+      if (window.caches) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((key) => caches.delete(key)));
+      }
+      if ('serviceWorker' in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        scripts = regs.map((reg) => (reg.active && reg.active.scriptURL) || (reg.installing && reg.installing.scriptURL) || (reg.waiting && reg.waiting.scriptURL)).filter(Boolean);
+        await Promise.all(regs.map((reg) => reg.unregister()));
+      }
+    } catch {}
+    try {
+      for (const script of scripts) await navigator.serviceWorker.register(script);
+    } catch {}
+    const url = new URL(window.location.href);
+    url.searchParams.set('refresh', String(Date.now()));
+    setTimeout(() => window.location.replace(url.toString()), 350);
+  }
+
+  async function addToHome() {
+    if (state.installPrompt) {
+      const promptEvent = state.installPrompt;
+      state.installPrompt = null;
+      try {
+        promptEvent.prompt();
+        await promptEvent.userChoice;
+      } catch {}
+      return;
+    }
+    modal({
+      title: 'Add to Home Screen',
+      body: `
+        <div class="activation-sheet">
+          <p>Install this portal as an app shortcut on your phone:</p>
+          <ol>
+            <li><b>Android Chrome:</b> open the browser menu (⋮) and choose <b>Add to Home screen</b> or <b>Install app</b>.</li>
+            <li><b>iPhone Safari:</b> tap Share, then choose <b>Add to Home Screen</b>.</li>
+          </ol>
+        </div>`,
+      footer: `<button class="btn btn-primary" type="button" data-close>Got it</button>`,
+    });
+  }
+
+  async function fetchUpdates() {
+    if (state.appBusy) return;
+    state.appBusy = 'updates';
+    state.appActionMessage = '';
+    renderGetApp();
+    try {
+      const data = await api('/api/apk/latest');
+      const latest = data.apk && data.apk.version;
+      const running = state.runningVersion || (state.config && state.config.brand && state.config.brand.version) || 'v2.5.0';
+      if (!latest) toast('No APK build is published yet.', 'info');
+      else if (latest !== running) toast(`Update available — ${latest}`, 'info');
+      else toast("You're on the latest version", 'success');
+    } catch (err) {
+      toast(err.message || 'Could not check for updates.', 'error');
+    } finally {
+      state.appBusy = '';
+      renderGetApp();
+    }
   }
 
   function renderPayment() {

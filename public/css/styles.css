@@ -1914,3 +1914,494 @@ button { cursor: pointer; }
   transition: width 1.2s cubic-bezier(0.22, 0.8, 0.3, 1);
 }
 .download-progress p { margin: 8px 0 0; font-size: 10px; color: var(--dim); line-height: 1.5; }
+
+/* ==========================================================================
+   Subscriber activation experience — light reference layout
+   ========================================================================== */
+
+#appView.subscriber-light {
+  min-height: 100vh;
+  background: #f7f8fa;
+  background-image: none;
+  color: #0f172a;
+}
+#appView.subscriber-light .app-header {
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom: 1px solid #e8eaef;
+  color: #0f172a;
+  backdrop-filter: blur(14px);
+}
+#appView.subscriber-light .logo-text strong { color: #0f172a; }
+#appView.subscriber-light .logo-text span { color: #64748b; }
+#appView.subscriber-light .app-nav a { color: #64748b; }
+#appView.subscriber-light .app-nav a.active { background: #eff6ff; color: #1d4ed8; }
+#appView.subscriber-light .header-email { color: #64748b; }
+#appView.subscriber-light #headerEdition { display: none; }
+#appView.subscriber-light .icon-btn {
+  background: #fff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+#appView.subscriber-light .app-main {
+  max-width: none;
+  padding: 0;
+  background: #f7f8fa;
+}
+#appView.subscriber-light .page-foot {
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 0 0 28px;
+  color: #94a3b8;
+  border-top: 0;
+}
+.activation-main { padding: 0 16px !important; }
+.activation-experience {
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 32px 0 56px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+/* Activation card */
+.activation-card {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #e8eaef;
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+  padding: 24px;
+  box-sizing: border-box;
+  color: #0f172a;
+}
+.activation-key-icon {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: #e4ebff;
+  display: grid;
+  place-items: center;
+  font-size: 26px;
+  line-height: 1;
+}
+.activation-title {
+  margin: 0;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+}
+.activation-sub {
+  margin: 10px auto 20px;
+  text-align: center;
+  max-width: 300px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #64748b;
+}
+.activation-sub strong { color: #334155; font-weight: 700; }
+.activation-device {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: #f1f5f9;
+  border-radius: 12px;
+  margin-bottom: 18px;
+}
+.activation-device-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+.activation-device-value {
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #2563eb;
+  overflow-wrap: anywhere;
+}
+.activation-copy-btn,
+.activation-paste-btn {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0 14px;
+  cursor: pointer;
+  flex: none;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.activation-copy-btn { height: 36px; }
+.activation-paste-btn { height: 44px; }
+.activation-copy-btn:hover,
+.activation-paste-btn:hover { background: #f8fafc; border-color: #cbd5e1; }
+.activation-field { margin-bottom: 16px; }
+.activation-field label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: #334155;
+  margin-bottom: 7px;
+}
+.activation-input {
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  background: #f1f5f9;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: #0f172a;
+  font-size: 14px;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.activation-input::placeholder { color: #94a3b8; }
+.activation-input:focus {
+  outline: none;
+  background: #fff;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+.activation-input.mono { font-family: var(--mono); letter-spacing: 0.02em; }
+.activation-key-row { display: flex; gap: 8px; align-items: stretch; }
+.activation-key-row .activation-input { flex: 1; min-width: 0; }
+.activation-cta {
+  width: 100%;
+  height: 48px;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #2e7dff, #1b5ce0);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  margin-top: 4px;
+  transition: filter 0.15s ease, opacity 0.15s ease;
+}
+.activation-cta:hover:not(:disabled) { filter: brightness(1.05); }
+.activation-cta:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
+.activation-cta .spinner {
+  width: 16px;
+  height: 16px;
+  border-width: 2px;
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  margin: 0;
+}
+.activation-admin-link {
+  display: block;
+  margin-top: 12px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 500;
+  color: #64748b;
+  text-decoration: underline;
+}
+.activation-error {
+  display: none;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b91c1c;
+  font-weight: 500;
+}
+.activation-error.show { display: block; }
+
+.activation-divider {
+  height: 1px;
+  width: 100%;
+  background: #e2e8f0;
+  margin: 20px 0;
+  flex: none;
+}
+.activation-divider[hidden] { display: none; }
+
+/* Get the app */
+.get-app { width: 100%; text-align: center; }
+.get-app-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: #0b0f16;
+  color: #34d399;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 10px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.16);
+}
+.get-app-icon svg { width: 30px; height: 30px; }
+.get-app-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #0f172a;
+  margin: 0 0 14px;
+}
+.get-app-stack { display: flex; flex-direction: column; gap: 10px; }
+.get-app-btn {
+  width: 100%;
+  height: 46px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+.get-app-btn svg { width: 17px; height: 17px; flex: none; }
+.get-app-btn:hover { filter: brightness(1.04); }
+.get-app-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.get-app-btn.blue { background: linear-gradient(180deg, #2e7dff, #1b5ce0); color: #fff; }
+.get-app-btn.dark { background: #1e293b; color: #fff; }
+.get-app-btn.white { background: #fff; border-color: #e2e8f0; color: #0f172a; }
+.get-app-btn.white:hover { background: #f8fafc; }
+.get-app-microcopy {
+  margin: 10px 6px 14px;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: #64748b;
+  text-align: center;
+}
+.get-app-microcopy:last-child { margin-bottom: 0; }
+.get-app-alert {
+  display: none;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+}
+.get-app-alert.show { display: block; }
+
+/* Light restyling of the existing payment and Stage 2 containers */
+.activation-experience .card {
+  background: #fff;
+  border: 1px solid #e8eaef;
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+  width: 100%;
+}
+.activation-experience .card::before { display: none; }
+.activation-experience .card-head { padding: 22px 24px 0; }
+.activation-experience .card-body { padding: 18px 24px 24px; }
+.activation-experience .card-foot {
+  background: #f8fafc;
+  border-top: 1px solid #e8eaef;
+  color: #64748b;
+  padding: 12px 24px;
+}
+.activation-experience .card-title { color: #0f172a; font-size: 16px; }
+.activation-experience .card-sub { color: #64748b; }
+.activation-experience .icon-tile {
+  background: #eef2ff;
+  border-color: #e0e7ff;
+  color: #2563eb;
+}
+.activation-experience .badge-amber { background: #fef3c7; color: #b45309; border-color: #fde68a; }
+.activation-experience .badge-blue { background: #dbeafe; color: #1d4ed8; border-color: #bfdbfe; }
+.activation-experience .badge-emerald { background: #d1fae5; color: #047857; border-color: #a7f3d0; }
+.activation-experience .badge-red { background: #fee2e2; color: #b91c1c; border-color: #fecaca; }
+.activation-experience .badge-slate { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+.activation-experience .pill { background: #f1f5f9; border-color: #e2e8f0; color: #475569; }
+.activation-experience .pill-blue { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.activation-experience .pill-amber { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.activation-experience .pill-red { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.activation-experience .pill-emerald { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.activation-experience .notice { background: #f8fafc; border-color: #e2e8f0; color: #475569; }
+.activation-experience .notice.amber { background: #fffbeb; border-color: #fde68a; color: #92400e; }
+.activation-experience .notice.blue { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+.activation-experience .notice.red { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+.activation-experience .notice.emerald { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.activation-experience .label { color: #334155; }
+.activation-experience .input,
+.activation-experience .select,
+.activation-experience .textarea {
+  background: #f1f5f9;
+  border-color: transparent;
+  color: #0f172a;
+}
+.activation-experience .input::placeholder,
+.activation-experience .textarea::placeholder { color: #94a3b8; }
+.activation-experience .input:focus,
+.activation-experience .select:focus,
+.activation-experience .textarea:focus {
+  background: #fff;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+.activation-experience .plan-label {
+  background: #fff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+.activation-experience .plan-label:hover { border-color: #cbd5e1; }
+.activation-experience .plan-option input:checked + .plan-label {
+  border-color: #2563eb;
+  background: #eff6ff;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.15) inset;
+}
+.activation-experience .plan-name { color: #0f172a; }
+.activation-experience .plan-price { color: #0f172a; }
+.activation-experience .plan-days { color: #64748b; }
+.activation-experience .tier-summary { background: #f8fafc; border-color: #e2e8f0; }
+.activation-experience .tier-summary > div { color: #64748b; border-bottom-color: #e8eaef; }
+.activation-experience .tier-summary b { color: #0f172a; }
+.activation-experience .tier-summary .tier-total { color: #047857; }
+.activation-experience .tier-summary .tier-total b { color: #047857; }
+.activation-experience .paystack-card {
+  background: linear-gradient(180deg, #f0f9ff, #fff);
+  border-color: #bae6fd;
+}
+.activation-experience .paystack-card h3 { color: #0f172a; }
+.activation-experience .paystack-card > p { color: #475569; }
+.activation-experience .paystack-card > p b { color: #0369a1; }
+.activation-experience .paystack-brand { color: #0369a1; }
+.activation-experience .paystack-btn {
+  background: linear-gradient(180deg, #2e7dff, #1b5ce0);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+}
+.activation-experience .paystack-note { color: #0369a1 !important; }
+.activation-experience .pay-divider { color: #94a3b8; }
+.activation-experience .pay-divider::before,
+.activation-experience .pay-divider::after { background: #e2e8f0; }
+.activation-experience .bank-fallback { background: #f8fafc; border-color: #e2e8f0; }
+.activation-experience .bank-fallback summary { color: #334155; }
+.activation-experience .bank-fallback summary svg { color: #2563eb; }
+.activation-experience .bank-body { border-top-color: #e2e8f0; }
+.activation-experience .bank-body p { color: #64748b; }
+.activation-experience .bank-account { background: #fff; border-color: #cbd5e1; color: #334155; }
+.activation-experience .bank-amount { color: #64748b; }
+.activation-experience .bank-amount b { color: #047857; }
+.activation-experience .method-tab {
+  background: #fff;
+  border-color: #e2e8f0;
+  color: #475569;
+}
+.activation-experience .method-tab.active {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+.activation-experience .wallet-box { background: #f8fafc; border-color: #e2e8f0; }
+.activation-experience .wallet-network { color: #64748b; }
+.activation-experience .wallet-address { color: #0f172a; }
+.activation-experience .wallet-hint { color: #64748b; }
+.activation-experience .upload-zone { background: #f8fafc; border-color: #cbd5e1; }
+.activation-experience .upload-zone:hover { background: #eff6ff; border-color: #93c5fd; }
+.activation-experience .upload-zone.has-file { background: #ecfdf5; border-color: #6ee7b7; }
+.activation-experience .upload-icon { background: #fff; border-color: #e2e8f0; color: #475569; }
+.activation-experience .upload-text b { color: #0f172a; }
+.activation-experience .upload-text span { color: #64748b; }
+.activation-experience .pay-summary { background: #f0fdf4; border-color: #bbf7d0; color: #475569; }
+.activation-experience .pay-summary b { color: #047857; }
+.activation-experience .form-help { color: #64748b; }
+.activation-experience .payment-record .record-row { border-bottom-color: #e8eaef; }
+.activation-experience .payment-record .record-row span { color: #64748b; }
+.activation-experience .payment-record .record-row b { color: #0f172a; }
+.activation-experience .btn-primary {
+  background: linear-gradient(180deg, #2e7dff, #1b5ce0);
+  border-color: rgba(37, 99, 235, 0.35);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.22);
+}
+.activation-experience .btn-ghost {
+  background: #fff;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+.activation-experience .btn-success {
+  background: linear-gradient(180deg, #12c68b, #0b9d70);
+  color: #04140f;
+}
+.activation-experience .card-foot { font-size: 11px; }
+.activation-experience .card-foot svg { color: #64748b; }
+#paymentPanel:not([hidden]) { margin-bottom: 20px; }
+
+/* Light setup/progress card */
+.setup-card {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #e8eaef;
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.06);
+  padding: 20px 22px 22px;
+  box-sizing: border-box;
+  margin-bottom: 20px;
+  color: #0f172a;
+}
+.setup-card[hidden] { display: none; }
+.setup-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.setup-head h3 { font-size: 15px; font-weight: 700; margin: 0; color: #0f172a; }
+.setup-head .pill { margin-left: auto; }
+.setup-progress { margin-bottom: 14px; }
+.setup-progress-top { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; color: #64748b; }
+.setup-progress-top b { font-family: var(--mono); font-size: 12px; color: #047857; }
+.setup-bar {
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 99px;
+  overflow: hidden;
+  margin-top: 8px;
+}
+.setup-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #2563eb, #10b981);
+  transition: width 1.2s cubic-bezier(0.22, 0.8, 0.3, 1);
+}
+.setup-progress p { margin: 8px 0 0; font-size: 11px; line-height: 1.5; color: #64748b; }
+.setup-step2 {
+  margin-top: 14px;
+  border: 1px solid #fde68a;
+  border-radius: 12px;
+  background: #fffbeb;
+  padding: 14px;
+}
+.setup-step2-head { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; flex-wrap: wrap; }
+.setup-step2-head b { margin-left: auto; font-family: var(--mono); font-size: 12px; color: #b45309; }
+.setup-step2 > p { font-size: 12px; line-height: 1.6; color: #64748b; margin: 0 0 12px; }
+.setup-step2 .wallet-box { background: #fff; }
+.setup-step2 .upload-zone { background: #fff; }
+.setup-actions { display: grid; gap: 8px; margin-top: 12px; }
+
+/* Small light modal (Add to Home Screen instructions) */
+.activation-sheet { max-width: 380px; }
+.activation-sheet p { font-size: 13px; line-height: 1.65; color: #475569; }
+.activation-sheet ol { margin: 10px 0 0; padding-left: 18px; color: #475569; font-size: 13px; line-height: 1.7; }
+
+@media (max-width: 430px) {
+  .activation-experience { padding-top: 24px; }
+  .activation-card { padding: 22px 20px; }
+  .activation-device { padding: 11px 12px; }
+  .activation-device-value { font-size: 15px; }
+  .setup-card { padding: 18px; }
+}

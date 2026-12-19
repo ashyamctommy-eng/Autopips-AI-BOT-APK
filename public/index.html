@@ -157,7 +157,7 @@
 </div>
 
 <!-- ============================ APP ============================ -->
-<div id="appView" hidden>
+<div id="appView" class="subscriber-light" hidden>
   <header class="app-header">
     <a class="logo" href="/">
       <span class="logo-mark"><svg><use href="/icons.svg#i-logo"></use></svg></span>
@@ -179,14 +179,14 @@
     </div>
   </header>
 
-  <main class="app-main">
-    <section id="statusBanner" aria-live="polite"></section>
-    <div class="dashboard-grid">
-      <section class="span-7" id="licensePanel"></section>
-      <section class="span-5" id="apkPanel"></section>
-      <section class="span-7" id="paymentPanel"></section>
-      <aside class="span-5" id="accountPanel"></aside>
-    </div>
+  <main class="app-main activation-main">
+    <section id="activationExperience" class="activation-experience" aria-live="polite">
+      <div id="paymentPanel"></div>
+      <div id="activationCard"></div>
+      <div id="setupExperience"></div>
+      <div class="activation-divider" id="activationDivider" aria-hidden="true"></div>
+      <div id="getAppBlock"></div>
+    </section>
   </main>
 
   <footer class="page-foot">

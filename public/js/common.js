@@ -140,25 +140,36 @@
 
   APIPS.copy = async function (value, message) {
     const textValue = String(value == null ? '' : value);
+    let copied = false;
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(textValue);
-      } else {
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
         const area = document.createElement('textarea');
         area.value = textValue;
+        area.setAttribute('readonly', '');
         area.style.position = 'fixed';
         area.style.opacity = '0';
         document.body.appendChild(area);
         area.select();
-        document.execCommand('copy');
+        copied = document.execCommand('copy');
         area.remove();
+      } catch {
+        copied = false;
       }
+    }
+    if (copied) {
       APIPS.toast(message || 'Copied to clipboard', 'success');
       return true;
-    } catch {
-      APIPS.toast('Could not access the clipboard. Copy manually.', 'error');
-      return false;
     }
+    APIPS.toast('Could not access the clipboard. Copy manually.', 'error');
+    return false;
   };
 
   let modalEscHandler = null;
