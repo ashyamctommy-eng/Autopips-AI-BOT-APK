@@ -2405,3 +2405,128 @@ button { cursor: pointer; }
   .activation-device-value { font-size: 15px; }
   .setup-card { padding: 18px; }
 }
+
+/* Light status banner replacing the standalone payment card */
+.activation-status-slot { margin-bottom: 20px; }
+.activation-status-slot:empty { display: none; }
+.activation-banner {
+  --accent: #f59e0b;
+  --tint: #fffbeb;
+  --border: #fde68a;
+  --ink: #92400e;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--tint);
+  color: var(--ink);
+  box-sizing: border-box;
+}
+.activation-banner[data-tone="blue"] { --accent: #2563eb; --tint: #eff6ff; --border: #bfdbfe; --ink: #1e40af; }
+.activation-banner[data-tone="emerald"] { --accent: #10b981; --tint: #ecfdf5; --border: #a7f3d0; --ink: #047857; }
+.activation-banner[data-tone="red"] { --accent: #ef4444; --tint: #fef2f2; --border: #fecaca; --ink: #991b1b; }
+.activation-banner[data-tone="slate"] { --accent: #64748b; --tint: #f8fafc; --border: #e2e8f0; --ink: #334155; }
+.banner-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border);
+  color: var(--accent);
+}
+.banner-icon svg { width: 17px; height: 17px; }
+.banner-copy { min-width: 0; flex: 1; }
+.banner-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+  margin-bottom: 3px;
+}
+.banner-text {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+.banner-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #2e7dff, #1b5ce0);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.2);
+}
+.banner-primary:hover { filter: brightness(1.05); }
+.banner-primary svg { width: 14px; height: 14px; }
+.banner-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.banner-link:hover { opacity: 0.8; }
+.activation-banner.compact { padding: 12px 14px; align-items: center; }
+.activation-banner.compact .banner-icon { width: 28px; height: 28px; border-radius: 8px; }
+.activation-banner.compact .banner-icon svg { width: 14px; height: 14px; }
+.activation-banner.compact .banner-eyebrow { display: none; }
+.activation-banner.compact .banner-text { font-size: 13px; font-weight: 600; }
+.activation-status-slot[data-expanded="true"] { margin-bottom: 0; }
+
+/* Expanded proof/Stage 2 panel directly under the banner */
+#paymentPanel:not([hidden]), #setupExperience:not([hidden]) { margin-top: 10px; }
+#paymentPanel:not([hidden]) { margin-bottom: 20px; }
+.banner-expand-card {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #e8eaef;
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  padding: 16px;
+  box-sizing: border-box;
+  color: #0f172a;
+}
+.banner-expand-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.banner-expand-head h3 { margin: 0; font-size: 14px; font-weight: 700; color: #0f172a; }
+.banner-expand-head p { margin: 2px 0 0; font-size: 11px; line-height: 1.5; color: #64748b; }
+.banner-expand-card .plan-grid { margin-bottom: 14px; }
+.banner-expand-card .tier-summary { margin-bottom: 12px; }
+.banner-expand-card .activation-cta { margin-top: 2px; }
+
+@media (max-width: 380px) {
+  .activation-banner { padding: 13px 14px; gap: 10px; }
+  .banner-actions { align-items: flex-start; flex-direction: column; }
+}

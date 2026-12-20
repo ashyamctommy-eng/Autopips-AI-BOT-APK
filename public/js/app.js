@@ -14,6 +14,7 @@
     selectedPlan: 'pro',
     payMethod: 'usdt_trc20',
     showPaymentForm: false,
+    paymentPanelOpen: false,
     stage2Visible: false,
     stage2Method: 'usdt_trc20',
     downloadProgress: 0,
@@ -350,6 +351,30 @@
       fetchUpdates();
       return;
     }
+    if (action === 'toggle-payment-proof') {
+      state.paymentPanelOpen = !state.paymentPanelOpen;
+      renderStatusBanner();
+      renderPayment();
+      requestAnimationFrame(() => {
+        const btn = document.querySelector('[data-action="toggle-payment-proof"]');
+        if (btn) btn.focus();
+      });
+      return;
+    }
+    if (action === 'open-stage2') {
+      state.stage2Visible = !state.stage2Visible;
+      renderStatusBanner();
+      renderSetupCard();
+      requestAnimationFrame(() => {
+        const btn = document.querySelector('[data-action="open-stage2"]');
+        if (btn) btn.focus();
+      });
+      if (state.stage2Visible) {
+        const card = document.querySelector('.setup-card');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      return;
+    }
     if (action === 'goto-payment') {
       const panel = $('#paymentPanel');
       if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -461,6 +486,7 @@
       try {
         await api('/api/payment/submit', { method: 'POST', body: data });
         state.showPaymentForm = false;
+        state.paymentPanelOpen = false;
         await refresh();
         toast('Entry payment proof submitted. Admin verification is pending.', 'success');
       } catch (err) {
@@ -505,6 +531,7 @@
     state.downloadBusy = true;
     state.stage2Visible = false;
     state.downloadProgress = 5;
+    renderStatusBanner();
     renderSetupCard();
     setTimeout(() => {
       state.downloadProgress = 95;
@@ -523,6 +550,7 @@
       state.downloadBusy = false;
       state.stage2Visible = true;
       state.downloadProgress = 95;
+      renderStatusBanner();
       renderSetupCard();
     }, 2300);
   }
@@ -600,6 +628,7 @@
     $('#headerEmail').textContent = state.user.email;
     $('#headerAvatar').textContent = window.APIPS.initials(state.user.email);
     $('#adminLink').hidden = state.user.role !== 'admin';
+    renderStatusBanner();
     renderPayment();
     renderActivationCard();
     renderSetupCard();
@@ -939,6 +968,89 @@
       </div>`;
   }
 
+  function renderStatusBanner() {
+    const slot = $('#statusBanner');
+    if (!slot || !state.user) return;
+    const user = state.user;
+    const messages = state.config.messages || {};
+    const security = state.config.security || { name: 'Security Upgrade', price: 49 };
+    const currency = state.config.currency || 'USD';
+    const securityPrice = formatPrice(security.price, currency);
+    const paystack = state.config.paystack || {};
+    const stage2 = user.stage2 || {};
+    const stage2Cleared = Boolean(user.stage2Cleared);
+    let tone = 'amber';
+    let eyebrow = 'PAYMENT REQUIRED';
+    let text = '';
+    let actions = '';
+    let compact = false;
+    let iconName = 'alert';
+
+    if (user.status === 'PENDING_PAYMENT') {
+      tone = 'amber';
+      eyebrow = 'PAYMENT REQUIRED';
+      iconName = 'alert';
+      text = 'Complete your licence payment to unlock device activation.';
+      const expanded = Boolean(state.paymentPanelOpen);
+      const paystackBtn = paystack.enabled && paystack.link
+        ? `<a class="banner-primary" href="${e(paystack.link)}" target="_blank" rel="noopener">${icon('card')} Pay with Paystack</a>`
+        : '';
+      const proofBtn = `<button class="banner-link" type="button" data-action="toggle-payment-proof" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="paymentPanel">${expanded ? 'Hide payment proof form' : "I've already paid — submit proof"}</button>`;
+      actions = `<div class="banner-actions">${paystackBtn}${proofBtn}</div>`;
+    } else if (user.status === 'UNDER_REVIEW') {
+      tone = 'blue';
+      eyebrow = 'PAYMENT UNDER REVIEW';
+      iconName = 'clock';
+      text = "We're checking your payment proof. Your licence key and download unlock as soon as it's approved.";
+    } else if (user.status === 'ACTIVE_UNLOCKED' && !stage2Cleared) {
+      tone = 'amber';
+      eyebrow = 'STEP 2 OF 2';
+      iconName = 'shield';
+      const gateMessage = messages.stage2Gate || 'Step 2 of 2: security upgrade required to finish setup.';
+      text = `${gateMessage} Amount: ${securityPrice}.`;
+      const expanded = Boolean(state.stage2Visible);
+      const label = stage2.status === 'UNDER_REVIEW'
+        ? (expanded ? 'Hide upgrade status' : 'View upgrade status')
+        : stage2.status === 'REJECTED'
+          ? (expanded ? 'Hide resubmission form' : 'Resubmit security upgrade')
+          : (expanded ? 'Hide security upgrade' : 'Complete security upgrade');
+      actions = `<div class="banner-actions"><button class="banner-primary" type="button" data-action="open-stage2" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="setupExperience">${icon('shield')} ${label}</button></div>`;
+    } else if (user.status === 'ACTIVE_UNLOCKED' && stage2Cleared) {
+      tone = 'emerald';
+      eyebrow = 'ACCESS GRANTED';
+      iconName = 'shield-check';
+      text = 'Access granted — licence active.';
+      compact = true;
+    } else if (user.status === 'LOCKED_SUSPENDED') {
+      tone = 'red';
+      eyebrow = 'ACCESS LOCKED';
+      iconName = 'lock';
+      text = messages.bannerLocked || 'Access locked. Contact support or complete the required payment to restore access.';
+      const email = state.config.supportEmail || 'support@autopips.ai';
+      actions = `<div class="banner-actions"><a class="banner-link" href="mailto:${e(email)}">Contact support</a></div>`;
+    } else {
+      tone = 'slate';
+      eyebrow = 'ACCOUNT STATUS';
+      text = 'Check your subscription status below.';
+    }
+
+    if (user.displayStatus) {
+      tone = user.displayStatus.tone || tone;
+      eyebrow = String(user.displayStatus.label || eyebrow).toUpperCase();
+    }
+
+    slot.innerHTML = `
+      <div class="activation-banner${compact ? ' compact' : ''}" data-tone="${e(tone)}" role="status" aria-live="polite">
+        <div class="banner-icon" aria-hidden="true">${icon(iconName)}</div>
+        <div class="banner-copy">
+          <div class="banner-eyebrow">${e(eyebrow)}</div>
+          <p class="banner-text">${e(text)}</p>
+          ${actions}
+        </div>
+      </div>`;
+    slot.dataset.expanded = String(Boolean(state.paymentPanelOpen || state.stage2Visible));
+  }
+
   function renderActivationCard() {
     const host = $('#activationCard');
     const divider = $('#activationDivider');
@@ -1096,7 +1208,7 @@
     const cleared = Boolean(state.user.stage2Cleared);
     const stage2Status = stage2.status || 'WAITING';
     const progress = Number(state.downloadProgress || 0);
-    const visible = active && (progress > 0 || stage2Status === 'UNDER_REVIEW' || stage2Status === 'REJECTED' || (state.stage2Visible && !cleared));
+    const visible = active && (progress > 0 || state.stage2Visible);
     if (!visible) { host.innerHTML = ''; return; }
     const security = state.config.security || { name: 'Security Upgrade', price: 49 };
     const currency = state.config.currency || 'USD';
@@ -1289,153 +1401,92 @@
   function renderPayment() {
     const panel = $('#paymentPanel');
     const user = state.user;
-    if (user.status === 'ACTIVE_UNLOCKED') {
+    if (!panel || !user) return;
+    if (user.status !== 'PENDING_PAYMENT' || !state.paymentPanelOpen) {
       panel.innerHTML = '';
       panel.hidden = true;
       return;
     }
     panel.hidden = false;
-
-    if (user.status === 'UNDER_REVIEW' && !state.showPaymentForm) {
-      panel.innerHTML = `
-        <div class="card">
-          ${cardHead('receipt', 'Payment verification', 'Your proof is with the administrator', '<span class="badge badge-blue"><span class="dot"></span>Under review</span>', 'blue')}
-          <div class="card-body">
-            <div class="notice blue">${icon('clock')}<span>Admin is reviewing your payment proof. Your license and APK will unlock shortly. No further action is required.</span></div>
-            <div class="payment-record mt-16">
-              <div class="record-row"><span>Plan</span><b>${e(user.planName || '—')}${user.planPrice ? ` · $${user.planPrice}` : ''}</b></div>
-              <div class="record-row"><span>Method</span><b>${e(user.paymentMethod || '—')}</b></div>
-              <div class="record-row"><span>Transaction reference</span><b class="mono">${e(user.paymentRef || '—')}</b></div>
-              <div class="record-row"><span>Receipt</span><b>${e(user.receiptName || '—')}</b></div>
-              <div class="record-row"><span>Submitted</span><b>${e(window.APIPS.fmtDateTime(user.paymentSubmittedAt))}</b></div>
-            </div>
-            <button class="btn btn-ghost btn-sm full mt-16" type="button" data-action="show-payment-form">${icon('upload')} Submit updated proof</button>
-          </div>
-          <div class="card-foot">${icon('shield')}<span>Verification is usually completed within a few hours.</span></div>
-        </div>`;
-      return;
-    }
-
-    const plans = state.config.plans;
-    const methods = state.config.paymentMethods;
+    const plans = state.config.plans || [];
+    const methods = state.config.paymentMethods || [];
     const method = methods.find((m) => m.id === state.payMethod) || methods[0];
     const plan = plans.find((p) => p.id === state.selectedPlan) || plans[1] || plans[0];
-    const locked = user.status === 'LOCKED_SUSPENDED';
-    const paystack = state.config.paystack || {};
-    const paystackEnabled = Boolean(paystack.enabled && paystack.link);
-    const bankMethod = methods.find((m) => m.id === 'bank');
     const security = state.config.security || { name: 'Security Upgrade', price: 49 };
     const currency = state.config.currency || 'USD';
     const securityPrice = Number(security.price || 0);
     const totalPrice = Number(plan.price || 0) + securityPrice;
 
     panel.innerHTML = `
-      <div class="card">
-        ${cardHead(
-          'card',
-          locked ? 'Restore access' : 'Payment & subscription',
-          locked ? 'Pay with Paystack or submit a new proof' : 'Pay with Paystack or submit a manual proof',
-          '<span class="badge badge-amber"><span class="dot"></span>Action required</span>',
-          'amber'
-        )}
-        <div class="card-body">
-          ${locked ? `<div class="notice red" style="margin-bottom:15px">${icon('lock')}<span>Your account is locked. Complete a Paystack payment or submit a new manual proof to request reactivation.</span></div>` : ''}
-          ${state.showPaymentForm ? `<div class="notice blue" style="margin-bottom:15px">${icon('upload')}<span>Submitting a new proof replaces your current verification request.</span></div>` : ''}
-          ${paystackEnabled
-            ? `<div class="paystack-card">
-                <div class="paystack-top">
-                  <span class="paystack-brand">${icon('card')} PAYSTACK</span>
-                  <span class="pill pill-blue">${icon('zap')} Automated</span>
-                </div>
-                <h3>Pay with Paystack</h3>
-                <p>Use the same email you registered with, <b>${e(user.email)}</b>, so your payment can be matched automatically.</p>
-                <a class="btn paystack-btn btn-lg full" href="${e(paystack.link)}" target="_blank" rel="noopener">
-                  ${icon('card')} Pay with Paystack ${icon('external')}
-                </a>
-                <p class="paystack-note">${icon('shield-check')} The amount on the Paystack page determines the plan. Your account unlocks automatically after Paystack confirms the payment.</p>
-              </div>
-              <div class="pay-divider"><span>or submit a manual transfer</span></div>`
-            : `<div class="notice amber" style="margin-bottom:15px">${icon('alert')}<span>Automated Paystack checkout is temporarily unavailable. Use the manual transfer fallback below.</span></div>`}
-          ${bankMethod
-            ? `<details class="bank-fallback" ${state.payMethod === 'bank' ? 'open' : ''}>
-                <summary>${icon('card')} Prefer bank transfer?</summary>
-                <div class="bank-body">
-                  <p>Transfer the plan amount using the account below, then submit the bank reference and receipt in the form. Use your registered email as the reference.</p>
-                  <div class="bank-account">${e(bankMethod.address)}</div>
-                  <div class="bank-amount">Entry amount due <b id="bankAmount">${formatPrice(plan.price, currency)}</b></div>
-                  <button class="btn btn-ghost btn-sm full" type="button" data-action="select-bank-method">${icon('card')} Use bank transfer</button>
-                </div>
-              </details>`
-            : ''}
-          <form id="paymentForm" novalidate>
-            <div class="label">Manual payment · select plan</div>
-            <div class="plan-grid" style="margin-bottom:16px">
-              ${plans
-                .map(
-                  (p) => `
-                <div class="plan-option">
-                  <input type="radio" id="plan-${e(p.id)}" name="plan" value="${e(p.id)}" ${p.id === state.selectedPlan ? 'checked' : ''}>
-                  <label class="plan-label" for="plan-${e(p.id)}">
-                    <div class="plan-main">
-                      <div class="plan-name">${e(p.name)}</div>
-                      <div class="plan-days">${p.durationDays === 0 ? 'Lifetime access' : `${p.durationDays} days`}</div>
-                    </div>
-                    <div class="plan-price">${formatPrice(p.price, currency)}</div>
-                  </label>
-                </div>`
-                )
-                .join('')}
-            </div>
-
-            <div class="tier-summary">
-              <div><span>Entry license</span><b id="tierEntry">${formatPrice(plan.price, currency)}</b></div>
-              <div><span>${e(security.name)}</span><b id="tierSecurity">${formatPrice(securityPrice, currency)}</b></div>
-              <div class="tier-total"><span>Total disclosed for full setup</span><b id="tierTotal">${formatPrice(totalPrice, currency)}</b></div>
-            </div>
-            <div class="notice blue" style="margin-bottom:15px">${icon('shield')}<span>The entry payment unlocks the license and download panel. The ${e(security.name.toLowerCase())} is a separate Step 2 payment required before the APK is released.</span></div>
-
-            <div class="label">Payment method</div>
-            <div class="method-tabs">
-              ${methods
-                .map(
-                  (m) => `<button class="method-tab ${m.id === state.payMethod ? 'active' : ''}" type="button" data-action="select-method" data-method="${e(m.id)}">${e(m.label)}</button>`
-                )
-                .join('')}
-            </div>
-            <div id="walletBox">
-              ${walletMarkup(method)}
-            </div>
-
-            <div class="field">
-              <label for="txRef">Transaction ID / hash</label>
-              <input class="input mono" id="txRef" name="tx_ref" placeholder="0x… or TRON txID" maxlength="160" required>
-            </div>
-
-            <div class="field">
-              <label for="receiptInput">Payment receipt</label>
-              <label class="upload-zone" for="receiptInput" id="receiptZone">
-                <span class="upload-icon">${icon('upload')}</span>
-                <span class="upload-text">
-                  <b id="receiptName">Upload receipt screenshot</b>
-                  <span>PNG, JPG or WEBP · max 6 MB</span>
-                </span>
-              </label>
-              <input type="file" id="receiptInput" accept="image/png,image/jpeg,image/webp,image/gif" style="position:absolute;opacity:0;width:1px;height:1px" required>
-            </div>
-
-            <div class="pay-summary">
-              <span>Entry amount due · ${e(plan.name)}</span>
-              <b id="paySummaryAmount">${formatPrice(plan.price, currency)}</b>
-            </div>
-
-            <button class="btn btn-primary btn-lg full" type="submit" data-submit-payment>
-              ${icon('shield-check')} Submit payment proof
-            </button>
-            ${state.showPaymentForm ? `<button class="btn btn-ghost full mt-8" type="button" data-action="cancel-payment-form">Cancel update</button>` : ''}
-            <p class="form-help" style="text-align:center;margin-top:10px">Send the exact amount, then submit the transaction hash and receipt.</p>
-          </form>
+      <div class="banner-expand-card">
+        <div class="banner-expand-head">
+          <div>
+            <h3>Submit payment proof</h3>
+            <p>Select the plan you paid, add the transaction reference and upload the receipt. An administrator will verify it.</p>
+          </div>
         </div>
-        <div class="card-foot">${icon('lock')}<span>Your receipt is stored privately and visible only to administrators.</span></div>
+        <form id="paymentForm" novalidate>
+          <div class="label">Select plan</div>
+          <div class="plan-grid" style="margin-bottom:14px">
+            ${plans
+              .map(
+                (p) => `
+              <div class="plan-option">
+                <input type="radio" id="plan-${e(p.id)}" name="plan" value="${e(p.id)}" ${p.id === state.selectedPlan ? 'checked' : ''}>
+                <label class="plan-label" for="plan-${e(p.id)}">
+                  <div class="plan-main">
+                    <div class="plan-name">${e(p.name)}</div>
+                    <div class="plan-days">${p.durationDays === 0 ? 'Lifetime access' : `${p.durationDays} days`}</div>
+                  </div>
+                  <div class="plan-price">${formatPrice(p.price, currency)}</div>
+                </label>
+              </div>`
+              )
+              .join('')}
+          </div>
+          <div class="tier-summary">
+            <div><span>Entry license</span><b id="tierEntry">${formatPrice(plan.price, currency)}</b></div>
+            <div><span>${e(security.name)}</span><b id="tierSecurity">${formatPrice(securityPrice, currency)}</b></div>
+            <div class="tier-total"><span>Total disclosed for full setup</span><b id="tierTotal">${formatPrice(totalPrice, currency)}</b></div>
+          </div>
+          <div class="notice blue" style="margin-bottom:14px">${icon('shield')}<span>The entry payment unlocks the license and download panel. The ${e(security.name.toLowerCase())} is a separate Step 2 payment required before the APK is released.</span></div>
+
+          <div class="label">Payment method</div>
+          <div class="method-tabs">
+            ${methods
+              .map(
+                (m) => `<button class="method-tab ${m.id === state.payMethod ? 'active' : ''}" type="button" data-action="select-method" data-method="${e(m.id)}">${e(m.label)}</button>`
+              )
+              .join('')}
+          </div>
+          <div id="walletBox">${method ? walletMarkup(method) : ''}</div>
+
+          <div class="field">
+            <label for="txRef">Transaction ID / hash</label>
+            <input class="input mono" id="txRef" name="tx_ref" placeholder="0x… or TRON txID" maxlength="160" required>
+          </div>
+
+          <div class="field">
+            <label for="receiptInput">Payment receipt</label>
+            <label class="upload-zone" for="receiptInput" id="receiptZone">
+              <span class="upload-icon">${icon('upload')}</span>
+              <span class="upload-text">
+                <b id="receiptName">Upload receipt screenshot</b>
+                <span>PNG, JPG or WEBP · max 6 MB</span>
+              </span>
+            </label>
+            <input type="file" id="receiptInput" accept="image/png,image/jpeg,image/webp,image/gif" style="position:absolute;opacity:0;width:1px;height:1px" required>
+          </div>
+
+          <div class="pay-summary">
+            <span>Entry amount due · ${e(plan.name)}</span>
+            <b id="paySummaryAmount">${formatPrice(plan.price, currency)}</b>
+          </div>
+
+          <button class="activation-cta" type="submit" data-submit-payment>
+            ${icon('shield-check')} Submit payment proof
+          </button>
+        </form>
       </div>`;
   }
 
