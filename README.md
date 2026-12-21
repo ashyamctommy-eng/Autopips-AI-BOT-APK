@@ -5,7 +5,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Express](https://img.shields.io/badge/Express-4-000000?logo=express&logoColor=white)](https://expressjs.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-embedded-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
-[![Tests](https://img.shields.io/badge/tests-95%20passing-10B981)](#test)
+[![Tests](https://img.shields.io/badge/tests-80%20passing-10B981)](#test)
 [![License](https://img.shields.io/badge/license-Proprietary-2563EB)](#license)
 
 A complete full-stack portal for **AUTO PIPS AI BOT (Scalping Edition)**: a mobile-first subscriber dashboard, an administrator command center, a cryptographic license activation engine, gated `.apk` distribution, and the `POST /api/v1/license/verify` endpoint used by the Android app on launch and every 15 minutes while trading.
@@ -25,7 +25,7 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 - [Status model](#status-model)
 - [Subscriber flow](#subscriber-flow)
 - [Admin command center](#admin-command-center)
-- [Paystack payments](#paystack-payments)
+- [Manual payments](#manual-payments)
 - [Android verification API](#android-verification-api)
 - [Security model](#security-model)
 - [Run it locally](#run-it-locally)
@@ -45,7 +45,7 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 
 | Capability | What it does |
 | --- | --- |
-| **Subscriber portal** | Email/password registration, two-tier pricing, Paystack or manual entry payment, license key reveal, self-activation, device binding, reset requests, and a staged APK download with a 95% pause |
+| **Subscriber portal** | Email/password registration, two-tier pricing, manual entry payment, device activation card, license key reveal, self-activation, device binding, reset requests, and a staged APK download with a 95% pause |
 | **Admin command center** | KPI cards, subscriber stage table, both payment review queues, gate controls, plans and charges manager, message editor, custom status labels, license vault, APK manager, download logs and audit trail |
 | **License engine** | `APIPS-XXXX-XXXX-XXXX` keys, HMAC lookup, AES-256-GCM encrypted vault copy, expiry, first-login binding, and device mismatch protection |
 | **Android gateway** | Public JSON verification endpoint with account, expiry, revocation, and HWID checks |
@@ -65,7 +65,7 @@ The software and installer are free to run. The hosting is not.
 | Domain | **$10–15 / year** | Optional. `--domain none` uses a free `<public-ip>.sslip.io` hostname with real Let's Encrypt HTTPS. |
 | TLS certificate | **Free** | Caddy obtains and renews Let's Encrypt certificates automatically. |
 | ntfy | **Free** | Self-hosted on the VPS; optional `--with-ntfy` flag. |
-| Payment rails | Your provider's fees | Paystack card processing fees, USDT network fees, or optional bank fees are separate. |
+| Payment rails | Your provider's fees | USDT network fees or optional bank fees are separate. |
 
 > **In plain terms:** Railway gets you online for month one with the trial credit. After that, a $5–10/month VPS is the cheaper long-term home. The installer automates the VPS setup; you only need a server, a DNS record if you want a custom domain, and the one command.
 
@@ -78,12 +78,12 @@ Entry and security upgrade prices are business pricing, not hosting costs. Set t
 These are portal previews from the Scalping Edition build, using test data and a clearly marked demo wallet. The seeded APK is a placeholder and has no in-app UI, so no APK screens are shown.
 
 <p align="center">
-  <img src="docs/screenshots/paystack-payment-mobile.png" alt="Two-tier Paystack payment panel with disclosed security upgrade and optional bank fallback" width="240">
-  <img src="docs/screenshots/license-vault-mobile.png" alt="License vault on a 412px mobile viewport" width="240">
-  <img src="docs/screenshots/apk-download-mobile.png" alt="95 percent paused APK download with the Step 2 security upgrade gate" width="240">
+  <img src="docs/screenshots/payment-banner-mobile.png" alt="Manual payment status banner above the Device Activation card" width="240">
+  <img src="docs/screenshots/activation-card-mobile.png" alt="Device Activation Required card on a 412px mobile viewport" width="240">
+  <img src="docs/screenshots/apk-stage2-mobile.png" alt="Stage 2 security upgrade panel opened under the status banner" width="240">
 </p>
 
-<p align="center"><em>Subscriber portal at 412px mobile width: disclosed entry plus security upgrade pricing, the 95% paused download with the Step 2 gate, and the license vault.</em></p>
+<p align="center"><em>Subscriber portal at 412px mobile width: manual payment banner, Device Activation card, and the Stage 2 security upgrade panel with the 95% gate.</em></p>
 
 ![Admin command center at 1440px desktop width](docs/screenshots/admin-command-center.png)
 
@@ -138,10 +138,10 @@ The portal has **two independent layers**: the account/Stage 1 status, and the S
 
 | Status | Badge | Portal behavior | License / APK |
 | --- | --- | --- | --- |
-| `PENDING_PAYMENT` | 🟡 Pending | Shows disclosed entry + security upgrade pricing, Paystack/manual payment panel | No key sent; both locked |
+| `PENDING_PAYMENT` | 🟡 Pending | Shows disclosed entry + security upgrade pricing, wallet details and the manual proof-form toggle | No key sent; both locked |
 | `UNDER_REVIEW` | 🔵 Review | Manual entry proof under admin review | No key sent; both locked |
-| `ACTIVE_UNLOCKED` | 🟢 Active | Entry verified by Paystack or admin; license vault and download panel open, but APK remains gated | Key visible; activation enabled; download starts the 95% simulation |
-| `LOCKED_SUSPENDED` | 🔴 Locked | Red lock banner; Paystack/manual restoration form | Key hidden; download blocked; live sessions ended |
+| `ACTIVE_UNLOCKED` | 🟢 Active | Entry verified by an administrator; activation card and download panel open, but APK remains gated | Key visible; activation enabled; download starts the 95% simulation |
+| `LOCKED_SUSPENDED` | 🔴 Locked | Crimson lock banner with the admin message and a support link | Key hidden; download blocked; live sessions ended |
 
 ### Stage 2 — security upgrade
 
@@ -157,7 +157,7 @@ The portal has **two independent layers**: the account/Stage 1 status, and the S
 
 Custom statuses are display labels with a badge colour. They do not change access; the stock account status and Stage 2 status remain the source of truth.
 
-Paystack `charge.success` can move a pending account directly to `ACTIVE_UNLOCKED` and opens the Stage 2 gate, but it never clears Stage 2 or serves the APK. Manual entry proofs move to `UNDER_REVIEW`. A locked account is never auto-unlocked by a Paystack event; it is queued for admin review.
+All entry and Stage 2 payments are manual. A submitted proof moves the account to `UNDER_REVIEW`; nothing auto-activates on payment, and an administrator must approve every proof. Approving the entry proof opens the Stage 2 gate but never clears Stage 2 or serves the APK.
 
 Default subscriber copy (all editable in **Admin → Settings**):
 
@@ -176,7 +176,7 @@ Default subscriber copy (all editable in **Admin → Settings**):
 
 1. **Register** with email and password. The account starts as `PENDING_PAYMENT`; no license key is returned to the browser.
 2. **See the full cost before paying.** The payment panel shows the selected entry plan price, the security upgrade price, and the total for full setup.
-3. **Pay Stage 1** through Paystack using the registered email, or submit a manual USDT/optional bank proof. Paystack verifies automatically; manual proofs enter the Stage 1 review queue.
+3. **Pay Stage 1 manually.** Send the entry amount to the configured USDT or optional bank destination, then open the banner action and submit the transaction reference and receipt. The proof enters the Stage 1 review queue.
 4. **Entry approved.** The account becomes `ACTIVE_UNLOCKED`, the license key and download panel appear, and the Stage 2 gate opens. No APK is available yet.
 5. **Click download.** The progress bar runs smoothly to **95%**, pauses for one second, and reveals the **Step 2 of 2** security upgrade panel with its price and payment instructions. No APK bytes are streamed.
 6. **Pay Stage 2** with the configured wallet instructions and submit the reference and receipt. The proof enters the Stage 2 review queue.
@@ -197,62 +197,32 @@ Default subscriber copy (all editable in **Admin → Settings**):
 - **Status labels:** stock statuses plus custom labels with a badge colour, assignable from the subscriber table with one click.
 - **License vault:** generate and assign keys, bulk-generate, force activate, reset HWID, revoke, and assign standalone keys.
 - **APK manager:** upload builds, edit versions and notes, publish an active build, and review downloads.
-- **Paystack queue:** review activated payments, unknown emails, amount/currency mismatches, failed verification and already-active accounts.
 - **Activity log:** every stage change, gate toggle, stage 2 decision, payment, license, APK and settings event is timestamped.
 
 ---
 
-## Paystack payments
+## Manual payments
 
-Subscribers can pay the **entry tier** through the Paystack payment link. The webhook re-verifies the transaction with Paystack and unlocks the matching account and Stage 2 gate automatically. Paystack does not clear Stage 2 or bypass the APK gate. Stage 2 is paid through the configured wallet instructions and approved in **Admin → Payments**; this version does not use Paystack for Stage 2. Manual USDT proof submission remains available for Stage 1, and bank instructions are an optional legacy fallback.
+Unlocking is **manual only**. There is no card processor and no automatic activation on payment. The subscriber picks a plan, sees the disclosed entry price, security upgrade price and wallet details, sends the amount, then submits the transaction reference and receipt. An administrator reviews the proof in **Payments** and approves it. Every proof requires admin approval.
 
-### Payment flow
+### Entry payment flow
 
-1. A pending subscriber selects **Pay with Paystack**.
-2. The browser opens `PAYSTACK_PAYMENT_LINK` in a new tab. The subscriber must use the **same email they registered with**.
-3. Paystack sends `charge.success` to `POST /api/v1/payments/paystack/webhook`.
-4. The server verifies the `x-paystack-signature` HMAC-SHA512 over the raw request body, then calls Paystack's `GET /transaction/verify/:reference` API instead of trusting the webhook payload.
-5. The amount and currency are matched to a plan in `PAYSTACK_PLAN_PRICES`. On a valid match, the account becomes `ACTIVE_UNLOCKED`, a license is issued, Stage 2 opens, and an audit entry records the Paystack reference and plan. The APK stays at 403 until Stage 2 is cleared.
-6. The unique Paystack reference makes the handler idempotent. Replays return `200` without issuing a second license.
-7. Unknown emails, wrong amounts, currency mismatches, locked accounts, and already-active accounts are recorded in the admin **Paystack** tab with `REVIEW` status instead of unlocking.
+1. A pending subscriber opens the amber payment banner. Its action expands the manual proof form inline under the banner.
+2. The form shows the plan selector, entry price, security upgrade price, total for full setup, and the configured wallet instructions.
+3. The subscriber sends the amount, enters the transaction ID or hash and uploads the receipt screenshot.
+4. The account moves to `UNDER_REVIEW`. The blue banner shows the review message.
+5. An administrator approves the proof in **Admin → Payments → Stage 1 queue**. The account becomes `ACTIVE_UNLOCKED`, a license is issued if needed, and the Stage 2 gate opens.
 
-### Paystack dashboard setup
+### Stage 2 flow
 
-1. Sign in to the [Paystack dashboard](https://dashboard.paystack.com/).
-2. Create or open the payment page/product used by `https://paystack.com/buy/autopips-scalper-v25-yepbam`.
-3. Set the product amount and currency to match one of the plan amounts. The default mapping is:
-   - Starter: `4900` minor units (USD 49.00)
-   - Pro Trader: `11900` minor units (USD 119.00)
-   - Lifetime: `29900` minor units (USD 299.00)
-4. Open **Settings → API Keys & Webhooks**.
-5. Copy the **test secret key** and set it as `PAYSTACK_SECRET_KEY` for staging. Test and live secret keys are different; never mix them.
-6. Set the **Webhook URL** to:
+1. The amber “STEP 2 OF 2” banner shows the admin-configured gate message and the security upgrade amount.
+2. Its action opens the Stage 2 payment panel inline under the banner with the same manual wallet instructions.
+3. The subscriber submits the Stage 2 reference and receipt; the proof enters **Stage 2 queue**.
+4. An administrator approves it. The APK download unlocks and the progress reaches 100%.
 
-```text
-https://<your-domain>/api/v1/payments/paystack/webhook
-```
+### Payment settings
 
-7. Complete a test payment with a test email that matches a subscriber account.
-8. Confirm the Paystack webhook delivery log shows a `200` response and the subscriber unlocks.
-9. Switch `PAYSTACK_SECRET_KEY` to the live secret key and repeat one small live verification before announcing the link.
-
-> **The webhook URL must be public HTTPS** and reachable without a portal login. Railway/Caddy handles TLS; do not put the webhook behind an auth proxy.
-
-> **The email is the match key.** A payment from a different email is recorded for admin review, not automatically applied. Tell subscribers to use their registered email on the Paystack page.
-
-> **Amounts are in minor units.** `4900` means USD 49.00 when `PAYSTACK_CURRENCY=USD`. If your Paystack product is in another currency, set `PAYSTACK_CURRENCY` and `PAYSTACK_PLAN_PRICES` together. A mismatched amount or currency never unlocks an account.
-
-> **Plan price changes and Paystack.** Entry prices can be edited in **Admin → Settings**, but Paystack still charges the amount configured on the Paystack product. Keep the Paystack product amount and `PAYSTACK_PLAN_PRICES` aligned with the portal entry price, or the payment goes to admin review instead of auto-unlocking.
-
-### Bank fallback
-
-`BANK_INSTRUCTIONS` is optional. When it is set, the payment panel shows a collapsed **“Prefer bank transfer?”** section beneath the Paystack button; the manual reference and receipt form remain available. When it is empty, the bank panel is hidden entirely, Paystack stays primary, and the USDT manual fallback remains available with no empty placeholder.
-
-> Clear `BANK_INSTRUCTIONS` in Railway or `.env` and restart to remove the bank panel without a code change.
-
-All Paystack settings are in the main [environment variable table](#environment-variables), grouped under payments. `PAYSTACK_SECRET_KEY` is the only Paystack secret. Test and live keys are different and must never be mixed.
-
-The admin **Paystack** tab lists activated, review, failed-verification, and reviewed payments, with the payer email, reference, amount, plan, and reason. **Mark reviewed** clears a review flag; it does not unlock the account.
+Entry prices, the security upgrade price, currency, descriptions and wallet addresses are edited in **Admin → Settings**. The banner and proof form use those values immediately. `BANK_INSTRUCTIONS` is optional: when set, bank transfer appears as a manual method in the proof form; when empty, it is hidden entirely.
 
 ---
 
@@ -326,7 +296,6 @@ Only after clearance does it stream the active APK from private storage with `Co
 - **Secrets** come from environment variables. In development, a random `APP_SECRET` is generated once into `data/.app-secret`; production refuses to boot without `APP_SECRET` and `ADMIN_PASSWORD`. Placeholder values copied from `.env.example` are rejected.
 - **APK files** live outside the static directory. There is no public URL; the download route checks the live session, account status, license state, and Stage 2 clearance. It returns `403 STAGE2_REQUIRED` before Stage 2; the 95% progress pause is presentation only and never proxies file bytes.
 - **Stage 2 is server-enforced.** Admin approve/reject routes update the stage; the browser cannot clear the gate by calling the download endpoint or editing JavaScript.
-- **Paystack webhooks** verify HMAC-SHA512 over the raw body, re-verify the transaction with Paystack, match the payer email and amount, and use the unique reference as an idempotency key. Unmatched payments go to admin review, never auto-unlock.
 - **Payment receipts** are stored privately and served only to administrators.
 - **CSRF:** state-changing `/api` requests with a browser `Origin` header must be same-origin.
 - **Rate limits:** login, registration, and license verification are limited per IP.
@@ -362,10 +331,6 @@ Edit `.env` and set at least:
 APP_SECRET=<64 random characters>
 ADMIN_EMAIL=<admin email>
 ADMIN_PASSWORD=<strong admin password>
-PAYSTACK_SECRET_KEY=<sk_test_or_live_secret>
-PAYSTACK_PAYMENT_LINK=https://paystack.com/buy/autopips-scalper-v25-yepbam
-PAYSTACK_CURRENCY=USD
-PAYSTACK_PLAN_PRICES={"basic":4900,"pro":11900,"lifetime":29900}
 # Manual fallback wallets (optional)
 WALLET_USDT_TRC20=<your TRC20 wallet>
 WALLET_USDT_ERC20=<your ERC20 wallet>
@@ -467,10 +432,6 @@ TRUST_PROXY=1
 SUPPORT_EMAIL=<support-email>
 
 # Primary payment path
-PAYSTACK_SECRET_KEY=<sk_test_or_live_secret>
-PAYSTACK_PAYMENT_LINK=https://paystack.com/buy/autopips-scalper-v25-yepbam
-PAYSTACK_CURRENCY=USD
-PAYSTACK_PLAN_PRICES={"basic":4900,"pro":11900,"lifetime":29900}
 
 # Manual fallback (optional)
 WALLET_USDT_TRC20=<trc20-wallet-address>
@@ -513,8 +474,6 @@ If the deployment crashes, check that `APP_SECRET` and `ADMIN_PASSWORD` are set 
 2. Go to **Settings → Networking → Public Networking**.
 3. Click **Generate Domain**.
 4. Copy the `https://<service>.up.railway.app` URL.
-5. In the Paystack dashboard, set **Webhook URL** to `https://<service>.up.railway.app/api/v1/payments/paystack/webhook`.
-6. Use the test secret key for the first payment, confirm the delivery log returns `200`, then switch to the live key.
 
 Open the root URL and `/admin` to confirm the portal and command center load over HTTPS.
 
@@ -543,10 +502,10 @@ You should see `portal.db`, the `storage` directory, and the seeded `v2.5.0` pla
 1. Sign in at `/admin` with `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 2. Confirm the KPI cards show **0 subscribers**, **0 active licenses**, and **0 downloads** on a fresh database.
 3. Confirm the APK manager shows the seeded `v2.5.0` placeholder.
-4. Register a test subscriber, complete a Paystack test payment with that email, and confirm the account unlocks and the admin **Paystack** tab shows `ACTIVATED`.
-5. Open **Admin → Settings**, confirm the entry prices, security upgrade price, currency, wallets and default messages, then save. The subscriber payment panel must show both tier amounts and the total.
+4. Register a test subscriber, open the payment banner, submit a manual proof with a transaction reference and receipt, and approve it from **Payments → Stage 1 queue**. Confirm the account unlocks and the activation card appears.
+5. Open **Admin → Settings**, confirm the entry prices, security upgrade price, currency, wallets and default messages, then save. The subscriber banner and proof form must show both tier amounts and the total.
 6. Click the subscriber download button and confirm the bar pauses at **95%** with the Step 2 gate. Call `/api/v1/apk/download` directly and confirm it returns `403 STAGE2_REQUIRED`.
-7. Submit a Stage 2 proof, approve it from **Payments**, and confirm the APK download now succeeds. Verify `POST /api/v1/license/verify` returns `stage2_cleared: true`.
+7. Submit a Stage 2 proof, approve it from **Payments → Stage 2 queue**, and confirm the APK download now succeeds. Verify `POST /api/v1/license/verify` returns `stage2_cleared: true`.
 
 ```bash
 curl -sS -X POST "$DOMAIN/api/v1/license/verify" \
@@ -603,10 +562,6 @@ Every runtime setting is optional in development unless marked required for prod
 | `STORAGE_DIR` | Yes | No | `/data/storage` | `/var/lib/autopips/storage` | Parent of private `apk/` and `receipts/` directories. |
 | `TRUST_PROXY` | For proxy | No | `1` | `1` | Trust the Railway/Caddy reverse proxy for client IPs. Set `0` only for direct HTTP. |
 | `SUPPORT_EMAIL` | No | No | `<support-email>` | `<support-email>` | Address shown in the portal support card. |
-| `PAYSTACK_SECRET_KEY` | For Paystack | **Yes** | `sk_test_...` | `sk_live_...` | Verifies webhook signatures and calls the verify API. Test and live keys are different. |
-| `PAYSTACK_PAYMENT_LINK` | No | No | `https://paystack.com/buy/autopips-scalper-v25-yepbam` | `https://paystack.com/buy/...` | Payment page opened by the Paystack button; change without a deploy. |
-| `PAYSTACK_CURRENCY` | For Paystack | No | `USD` | `USD` | Must match the Paystack product currency. |
-| `PAYSTACK_PLAN_PRICES` | For Paystack | No | `{"basic":4900,"pro":11900,"lifetime":29900}` | same | Plan amounts in the currency's smallest unit. |
 | `WALLET_USDT_TRC20` | For manual | No | `<trc20-wallet>` | `<trc20-wallet>` | Public USDT TRC20 address for the manual fallback. |
 | `WALLET_USDT_ERC20` | For manual | No | `<erc20-wallet>` | `<erc20-wallet>` | Public USDT ERC20 address for the manual fallback. |
 | `BANK_INSTRUCTIONS` | No | No | *(empty)* | *(empty)* | Optional legacy bank fallback. Leave empty to hide the bank panel entirely. |
@@ -620,7 +575,7 @@ Every runtime setting is optional in development unless marked required for prod
 
 ## VPS one-command installer
 
-Use this on a **fresh Ubuntu 22.04/24.04 or Debian 12 VPS**. It installs Node 24, Caddy, the app, the systemd service, the firewall, automatic security updates, and optional ntfy. It generates the secrets, writes a mode-600 `.env`, starts the service, checks HTTPS, and runs the 81-check core smoke suite against the live instance (the 14 Paystack webhook checks use a local mock and are skipped in this run).
+Use this on a **fresh Ubuntu 22.04/24.04 or Debian 12 VPS**. It installs Node 24, Caddy, the app, the systemd service, the firewall, automatic security updates, and optional ntfy. It generates the secrets, writes a mode-600 `.env`, starts the service, checks HTTPS, and runs the 80-check core smoke suite against the live instance.
 
 ### The short version
 
@@ -631,8 +586,6 @@ sudo bash scripts/vps-install.sh \
   --domain portal.example.com \
   --acme-email you@example.com \
   --admin-email admin@example.com \
-  --paystack-secret '<PAYSTACK_SECRET_KEY>' \
-  --paystack-link 'https://paystack.com/buy/autopips-scalper-v25-yepbam' \
   --wallet-trc20 '<TRC20_WALLET>' \
   --wallet-erc20 '<ERC20_WALLET>' \
   --yes
@@ -648,7 +601,7 @@ After the repository is on `main`, the same installer can be downloaded and run 
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ashyamctommy-eng/Autopips-AI-BOT-APK/main/scripts/vps-install.sh -o /tmp/autopips-install.sh
-sudo bash /tmp/autopips-install.sh --domain portal.example.com --acme-email you@example.com --paystack-secret '<PAYSTACK_SECRET_KEY>' --yes
+sudo bash /tmp/autopips-install.sh --domain portal.example.com --acme-email you@example.com --yes
 ```
 
 > **Point DNS first.** For a custom domain, create the A record pointing to the VPS before running with that domain. If the domain still points to Railway, provision the VPS with `--domain none`, migrate the data, switch DNS, then re-run with the real domain and `--skip-smoke`.
@@ -660,10 +613,6 @@ sudo bash /tmp/autopips-install.sh --domain portal.example.com --acme-email you@
 | `--domain DOMAIN` | prompt / sslip | Custom HTTPS hostname. Use `none` for `<public-ip>.sslip.io`. |
 | `--acme-email EMAIL` | empty | Let's Encrypt account email. Optional, recommended. |
 | `--admin-email EMAIL` | `admin@autopips.local` | Admin login; existing `.env` value is preserved on re-run. |
-| `--paystack-secret KEY` | empty | Paystack secret key (`sk_test_...` for staging, `sk_live_...` for live). |
-| `--paystack-link URL` | Auto Pips link | Paystack payment page opened by the button. |
-| `--paystack-currency CODE` | `USD` | Paystack currency. |
-| `--paystack-plan-prices JSON` | USD cents map | Plan amount map, for example `'{"basic":4900,"pro":11900,"lifetime":29900}'`. |
 | `--wallet-trc20 ADDRESS` | placeholder | Public USDT TRC20 address for the manual fallback. |
 | `--wallet-erc20 ADDRESS` | placeholder | Public USDT ERC20 address for the manual fallback. |
 | `--bank-instructions TEXT` | empty | Optional legacy bank fallback. Empty hides the bank panel. |
@@ -696,7 +645,7 @@ sudo bash /tmp/autopips-install.sh --domain portal.example.com --acme-email you@
 3. It copies or clones the app, runs `npm ci --omit=dev`, and writes the mode-600 `.env`.
 4. It generates `APP_SECRET` and a strong `ADMIN_PASSWORD`, preserving them on re-runs.
 5. It installs the systemd unit, configures Caddy and ufw, starts the service, and waits for HTTPS.
-6. On a fresh database it snapshots `/var/lib/autopips`, runs the 81-check core smoke suite against the live service, then restores the snapshot so test subscribers and test APKs do not remain.
+6. On a fresh database it snapshots `/var/lib/autopips`, runs the 80-check smoke suite against the live service, then restores the snapshot so test subscribers and test APKs do not remain.
 7. It prints the admin credentials once and saves them to `/root/autopips-credentials.txt`.
 
 If subscribers already exist, the installer skips the destructive live smoke suite automatically. You can also pass `--skip-smoke`.
@@ -848,10 +797,6 @@ DATA_DIR=/var/lib/autopips/data
 STORAGE_DIR=/var/lib/autopips/storage
 TRUST_PROXY=1
 SUPPORT_EMAIL=<support-email>
-PAYSTACK_SECRET_KEY=<sk_test_or_live_secret>
-PAYSTACK_PAYMENT_LINK=https://paystack.com/buy/autopips-scalper-v25-yepbam
-PAYSTACK_CURRENCY=USD
-PAYSTACK_PLAN_PRICES='{"basic":4900,"pro":11900,"lifetime":29900}'
 WALLET_USDT_TRC20=<trc20-wallet-address>
 WALLET_USDT_ERC20=<erc20-wallet-address>
 # BANK_INSTRUCTIONS=   # optional legacy fallback; empty hides the bank panel
@@ -1036,7 +981,7 @@ If the VPS has a blocking problem:
 npm test
 ```
 
-The suite boots an isolated server with temporary data/storage and covers 95 checks:
+The suite boots an isolated server with temporary data/storage and covers 80 checks:
 
 - registration, session persistence, and payment-proof upload
 - admin receipt access, unlock, lock, pending, and audit logging
@@ -1047,17 +992,16 @@ The suite boots an isolated server with temporary data/storage and covers 95 che
 - custom status assignment and edited message copy reaching the subscriber
 - device mismatch, device reset, and re-binding
 - gated APK download, APK upload, edit, and publish
-- Paystack signed webhook unlock and license issue, bad signature rejection, replay idempotency, wrong amount, and unknown email review
 - license revocation, expiry, and one-click renewal
 - bulk key generation
 
-The Paystack tests use an in-process mock verify API, so no live Paystack key or network payment is required. It prints `All 95 checks passed.` on success.
+It prints `All 80 checks passed.` on success.
 
 ### Test the production container
 
-The image was verified with a bind-mounted `/data` directory and the 81-check core suite against the running container. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
+The image was verified with a bind-mounted `/data` directory and the 80-check suite against the running container. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
 
-The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live 81-check core run can only be verified on a real VPS.
+The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live 80-check run can only be verified on a real VPS.
 
 ```bash
 docker build -t auto-pips-portal .
@@ -1078,7 +1022,7 @@ docker run -d --name apips-test \
 curl -fsS http://127.0.0.1:3199/api/health
 ```
 
-The container check uses the 81-check core suite. The 14 Paystack webhook checks use an in-process mock and run in the local `npm test` flow; add the `PAYSTACK_*` variables to the `docker run` command if you also want the card UI visible in the container.
+The container check uses the 80-check suite.
 
 Run the suite against that container:
 
@@ -1100,13 +1044,13 @@ curl -fsS http://127.0.0.1:3199/api/health
 ## Project structure
 
 ```text
-server.js                 Express app, two-tier gate, Paystack webhook, license, APK and admin routes
-src/config.js             Env loading, plans, Paystack, wallets, generated local secrets
+server.js                 Express app, two-tier gate, license, APK and admin routes
+src/config.js             Env loading, plans, wallets, generated local secrets
 src/db.js                 SQLite schema, settings, statuses, stage 2, audit logging
 src/crypto.js             Key generation, HMAC lookup, AES-GCM vault copy
 src/demo-apk.js           Generates the local-only placeholder APK (not committed)
 public/                   Mobile-first portal, admin console, design system and JS
-scripts/smoke-test.js     End-to-end test (95 assertions)
+scripts/smoke-test.js     End-to-end test (80 assertions)
 scripts/vps-install.sh    One-command Ubuntu/Debian VPS installer
 scripts/vps-uninstall.sh  Reversible VPS uninstaller
 docs/screenshots/         README preview images
@@ -1135,7 +1079,6 @@ storage/receipts/         Private payment receipts (git-ignored)
 | POST | `/api/license/device-reset-request` | session | Ask admin to clear HWID |
 | GET | `/api/apk/latest` | session | Active build metadata |
 | GET | `/api/v1/apk/download` | session | Gated APK stream |
-| POST | `/api/v1/payments/paystack/webhook` | Paystack signature | Verify and activate Paystack payments |
 | POST | `/api/v1/license/verify` | key + HWID | Android verification |
 | GET | `/api/admin/stats` | admin | KPI counters |
 | GET | `/api/admin/users` | admin | Search/filter subscribers |
@@ -1156,8 +1099,6 @@ storage/receipts/         Private payment receipts (git-ignored)
 | POST | `/api/admin/licenses/:id/reset-hwid` | admin | Clear HWID |
 | POST | `/api/admin/licenses/:id/revoke` | admin | Kill key |
 | POST | `/api/admin/licenses/:id/assign` | admin | Assign standalone key |
-| GET | `/api/admin/paystack-payments` | admin | Paystack payment/review queue |
-| POST | `/api/admin/paystack-payments/:id/review` | admin | Mark a Paystack review item reviewed |
 | GET/POST | `/api/admin/apk` | admin | List/upload builds |
 | PATCH | `/api/admin/apk/:id` | admin | Edit version, notes, publish |
 | GET | `/api/admin/downloads` | admin | Download log |
@@ -1178,9 +1119,6 @@ storage/receipts/         Private payment receipts (git-ignored)
 | `SQLITE_BUSY` or lock errors | Multiple replicas or two running copies are writing the same database. Run one instance only. |
 | Trial credit exhausted | Railway may stop the service. Add a payment method or complete the VPS migration. The volume remains your data source. |
 | Caddy cannot obtain a certificate | DNS must point to the VPS and ports 80/443 must be open. Run `sudo journalctl -u caddy -n 100 --no-pager`. |
-| Paystack webhook returns 401 | `PAYSTACK_SECRET_KEY` does not match the mode used by Paystack. Test and live keys are different; update the key and retry the delivery. |
-| Paystack payment succeeded but no unlock | Check the admin **Paystack** tab. The payer email may not match a subscriber, or the amount/currency does not match `PAYSTACK_PLAN_PRICES`. |
-| Paystack button is missing | Set `PAYSTACK_SECRET_KEY` and `PAYSTACK_PAYMENT_LINK`; the button is hidden when the secret is empty or the link is invalid. The manual fallback still works. |
 | Bank panel is missing | `BANK_INSTRUCTIONS` is empty. That is the intended state; set it only if you want the optional legacy bank fallback. |
 
 ---

@@ -24,10 +24,6 @@ WALLET_TRC20=""
 WALLET_ERC20=""
 BANK_INSTRUCTIONS=""
 SUPPORT_EMAIL=""
-PAYSTACK_SECRET=""
-PAYSTACK_LINK=""
-PAYSTACK_CURRENCY=""
-PAYSTACK_PLAN_PRICES=""
 ADMIN_PASSWORD=""
 SSH_PORT="22"
 WITH_NTFY=0
@@ -69,10 +65,6 @@ Options:
   --wallet-erc20 ADDRESS   USDT ERC20 wallet shown to subscribers.
   --bank-instructions TEXT Optional legacy bank fallback. Empty hides the panel.
   --support-email EMAIL    Support address shown in the portal.
-  --paystack-secret KEY    Paystack secret key (sk_test_... or sk_live_...).
-  --paystack-link URL      Paystack payment link (default: the Auto Pips link).
-  --paystack-currency CODE Paystack currency (default: USD).
-  --paystack-plan-prices JSON  Amounts in minor units, e.g. '{"basic":4900,"pro":11900,"lifetime":29900}'.
   --ssh-port PORT          SSH port to allow through ufw (default: 22).
   --with-ntfy              Install private ntfy on 127.0.0.1:2586 with a
                            private topic and access token.
@@ -107,14 +99,6 @@ parse_args() {
       --bank-instructions=*) BANK_INSTRUCTIONS="${1#*=}"; shift ;;
       --support-email) [ "$#" -ge 2 ] || die "--support-email needs a value"; SUPPORT_EMAIL="$2"; shift 2 ;;
       --support-email=*) SUPPORT_EMAIL="${1#*=}"; shift ;;
-      --paystack-secret) [ "$#" -ge 2 ] || die "--paystack-secret needs a value"; PAYSTACK_SECRET="$2"; shift 2 ;;
-      --paystack-secret=*) PAYSTACK_SECRET="${1#*=}"; shift ;;
-      --paystack-link) [ "$#" -ge 2 ] || die "--paystack-link needs a value"; PAYSTACK_LINK="$2"; shift 2 ;;
-      --paystack-link=*) PAYSTACK_LINK="${1#*=}"; shift ;;
-      --paystack-currency) [ "$#" -ge 2 ] || die "--paystack-currency needs a value"; PAYSTACK_CURRENCY="$2"; shift 2 ;;
-      --paystack-currency=*) PAYSTACK_CURRENCY="${1#*=}"; shift ;;
-      --paystack-plan-prices) [ "$#" -ge 2 ] || die "--paystack-plan-prices needs a value"; PAYSTACK_PLAN_PRICES="$2"; shift 2 ;;
-      --paystack-plan-prices=*) PAYSTACK_PLAN_PRICES="${1#*=}"; shift ;;
       --ssh-port)      [ "$#" -ge 2 ] || die "--ssh-port needs a value"; SSH_PORT="$2"; shift 2 ;;
       --ssh-port=*)    SSH_PORT="${1#*=}"; shift ;;
       --source-dir)    [ "$#" -ge 2 ] || die "--source-dir needs a value"; SOURCE_DIR="$2"; shift 2 ;;
@@ -317,22 +301,6 @@ resolve_inputs() {
   fi
   SUPPORT_EMAIL="${SUPPORT_EMAIL:-$ADMIN_EMAIL}"
 
-  if [ -z "$PAYSTACK_SECRET" ]; then
-    PAYSTACK_SECRET="$(read_env PAYSTACK_SECRET_KEY)"
-  fi
-  if [ -z "$PAYSTACK_LINK" ]; then
-    PAYSTACK_LINK="$(read_env PAYSTACK_PAYMENT_LINK)"
-  fi
-  PAYSTACK_LINK="${PAYSTACK_LINK:-https://paystack.com/buy/autopips-scalper-v25-yepbam}"
-  if [ -z "$PAYSTACK_CURRENCY" ]; then
-    PAYSTACK_CURRENCY="$(read_env PAYSTACK_CURRENCY)"
-  fi
-  PAYSTACK_CURRENCY="${PAYSTACK_CURRENCY:-USD}"
-  if [ -z "$PAYSTACK_PLAN_PRICES" ]; then
-    PAYSTACK_PLAN_PRICES="$(read_env PAYSTACK_PLAN_PRICES)"
-  fi
-  PAYSTACK_PLAN_PRICES="${PAYSTACK_PLAN_PRICES:-{\"basic\":4900,\"pro\":11900,\"lifetime\":29900}}"
-
   if [ -n "$SOURCE_DIR" ]; then
     [ -d "$SOURCE_DIR" ] || die "Source directory not found: $SOURCE_DIR"
     SOURCE_DIR="$(readlink -f "$SOURCE_DIR")"
@@ -365,10 +333,6 @@ APP_SECRET=${app_secret}
 ADMIN_EMAIL=${ADMIN_EMAIL}
 ADMIN_PASSWORD=${admin_password}
 SUPPORT_EMAIL=${SUPPORT_EMAIL}
-PAYSTACK_SECRET_KEY=${PAYSTACK_SECRET}
-PAYSTACK_PAYMENT_LINK=${PAYSTACK_LINK}
-PAYSTACK_CURRENCY=${PAYSTACK_CURRENCY}
-PAYSTACK_PLAN_PRICES='${PAYSTACK_PLAN_PRICES}'
 WALLET_USDT_TRC20=${WALLET_TRC20}
 WALLET_USDT_ERC20=${WALLET_ERC20}
 BANK_INSTRUCTIONS="${BANK_INSTRUCTIONS}"
@@ -632,7 +596,6 @@ run_smoke_suite() {
      SMOKE_ADMIN_PASSWORD="$ADMIN_PASSWORD" \
      SMOKE_USER_EMAIL="$smoke_user" \
      SMOKE_USER_PASSWORD="$smoke_pass" \
-     SMOKE_SKIP_PAYSTACK=1 \
      node "$APP_DIR/scripts/smoke-test.js"; then
     ok "Core smoke suite passed"
   else
@@ -666,9 +629,6 @@ print_summary() {
   fi
   if [[ "$WALLET_TRC20" == SET_* || "$WALLET_ERC20" == SET_* ]]; then
     warn "Wallet placeholders are still configured. Edit ${ENV_FILE}, then: systemctl restart ${APP_NAME}"
-  fi
-  if [ -z "$PAYSTACK_SECRET" ]; then
-    warn "Paystack is disabled because PAYSTACK_SECRET_KEY is empty. Set it in ${ENV_FILE} to enable automatic card payments."
   fi
   warn "Upload the real signed APK from Admin → APK manager. The seed v2.5.0 build is a placeholder."
   warn "Railway trial credit is temporary; this VPS installer does not cost a license fee, but the VPS and domain do."

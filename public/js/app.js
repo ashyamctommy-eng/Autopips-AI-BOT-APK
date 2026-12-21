@@ -49,7 +49,7 @@
       badge: 'Payment required',
       title: 'Incomplete Payment',
       message:
-        'Complete payment with Paystack or submit a manual transaction reference to unlock your APK and License Key.',
+        'Complete your licence payment and submit the manual transaction reference to unlock your APK and License Key.',
     },
     UNDER_REVIEW: {
       tone: 'blue',
@@ -71,7 +71,7 @@
       badge: 'Suspended',
       title: 'Access Locked',
       message:
-        'Your account has been locked by the administrator due to an incomplete payment or expired plan. Complete a Paystack payment or contact support to restore access.',
+        'Your account has been locked by the administrator due to an incomplete payment or expired plan. Contact support to restore access.',
     },
   };
 
@@ -976,7 +976,6 @@
     const security = state.config.security || { name: 'Security Upgrade', price: 49 };
     const currency = state.config.currency || 'USD';
     const securityPrice = formatPrice(security.price, currency);
-    const paystack = state.config.paystack || {};
     const stage2 = user.stage2 || {};
     const stage2Cleared = Boolean(user.stage2Cleared);
     let tone = 'amber';
@@ -992,11 +991,7 @@
       iconName = 'alert';
       text = 'Complete your licence payment to unlock device activation.';
       const expanded = Boolean(state.paymentPanelOpen);
-      const paystackBtn = paystack.enabled && paystack.link
-        ? `<a class="banner-primary" href="${e(paystack.link)}" target="_blank" rel="noopener">${icon('card')} Pay with Paystack</a>`
-        : '';
-      const proofBtn = `<button class="banner-link" type="button" data-action="toggle-payment-proof" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="paymentPanel">${expanded ? 'Hide payment proof form' : "I've already paid — submit proof"}</button>`;
-      actions = `<div class="banner-actions">${paystackBtn}${proofBtn}</div>`;
+      actions = `<div class="banner-actions"><button class="banner-primary" type="button" data-action="toggle-payment-proof" aria-expanded="${expanded ? 'true' : 'false'}" aria-controls="paymentPanel">${icon('receipt')} ${expanded ? 'Hide payment proof form' : 'Submit payment proof'}</button></div>`;
     } else if (user.status === 'UNDER_REVIEW') {
       tone = 'blue';
       eyebrow = 'PAYMENT UNDER REVIEW';
