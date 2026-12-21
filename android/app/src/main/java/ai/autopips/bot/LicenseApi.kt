@@ -29,7 +29,7 @@ sealed class VerifyOutcome {
 object LicenseApi {
 
     private const val ENDPOINT =
-        "https://autopips-ai-bot-apk-production.up.railway.app/api/v1/license/verify"
+        "https://autopipsai.loc.cc/api/v1/license/verify"
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 20_000
 
@@ -43,7 +43,7 @@ object LicenseApi {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "AutoPips-Android/2.5.0")
+                setRequestProperty("User-Agent", "AutoPips-Android/2.5.1")
             }
 
             val payload = JSONObject()

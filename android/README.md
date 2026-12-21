@@ -5,7 +5,7 @@ first installable build: **it verifies licenses and nothing else.** The trading
 engine is a reserved slot on the unlocked screen and is not wired up yet.
 
 - Package: `ai.autopips.bot`
-- Version: `2.5.0` (versionCode 1)
+- Version: `2.5.1` (versionCode 2)
 - minSdk 24 (Android 7.0), targetSdk 35, compileSdk 35
 - Signed with the standard Android **debug** key for this build, so it installs
   on a phone without any keystore setup
@@ -14,8 +14,9 @@ engine is a reserved slot on the unlocked screen and is not wired up yet.
 
 1. First launch shows a license key screen and displays this phone's
    `Settings.Secure.ANDROID_ID`.
-2. `POST https://autopips-ai-bot-apk-production.up.railway.app/api/v1/license/verify`
-   with `{"license_key":"…","device_hwid":"…"}`.
+2. `POST https://autopipsai.loc.cc/api/v1/license/verify`
+   with `{"license_key":"…","device_hwid":"…"}`. The endpoint is HTTPS-only;
+   cleartext traffic is disabled in the manifest.
 3. `valid:true` opens the unlocked screen with the expiry date, the bound device
    and a placeholder card for the trading engine.
 4. `valid:false` on a stored license opens a hard lock screen with the server's
@@ -82,6 +83,10 @@ APK plus checksum as the artifact `autopips-license-apk-v2.5.0-debug`
 `v2.5.0-license`. That release keeps one stable, public download link:
 
 <https://github.com/ashyamctommy-eng/Autopips-AI-BOT-APK/releases/tag/v2.5.0-license>
+
+The release asset keeps its original `AUTO-PIPS-AI-BOT-v2.5.0-debug.apk` name
+so that direct download URL does not change; the app inside reports version
+2.5.1 (versionCode 2).
 
 The workflow file must stay at the repository root under `.github/workflows/`;
 GitHub does not read workflows from subdirectories. The workflow caches

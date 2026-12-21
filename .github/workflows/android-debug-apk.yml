@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           SRC=app/build/outputs/apk/debug/app-debug.apk
           mkdir -p dist
-          OUT="dist/AUTO-PIPS-AI-BOT-v2.5.0-debug.apk"
+          OUT="dist/AUTO-PIPS-AI-BOT-v2.5.0-debug.apk"  # filename kept for the stable release link
           cp "$SRC" "$OUT"
 
           BUILD_TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)"
@@ -66,7 +66,7 @@ jobs:
           {
             echo "Debug-signed licensing build of AUTO PIPS AI BOT for Android."
             echo ""
-            echo "- Package: \`ai.autopips.bot\` v2.5.0"
+            echo "- Package: \`ai.autopips.bot\` v2.5.1"
             echo "- Requires Android 7.0+ (minSdk 24), targetSdk 35"
             echo "- Size: $SIZE bytes"
             echo "- SHA-256: \`$SHA\`"
@@ -79,7 +79,7 @@ jobs:
           {
             echo "### AUTO PIPS AI - licensing APK"
             echo ""
-            echo "- Package: \`ai.autopips.bot\` v2.5.0"
+            echo "- Package: \`ai.autopips.bot\` v2.5.1"
             echo "- minSdk 24 (Android 7.0+), targetSdk 35"
             echo "- Size: $(du -h "$OUT" | cut -f1)"
             echo "- SHA-256: \`$SHA\`"
@@ -103,7 +103,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.5.0-license
-          name: AUTO PIPS AI BOT v2.5.0-license
+          name: AUTO PIPS AI BOT v2.5.1
           body_path: android/dist/release-notes.md
           files: |
             android/dist/AUTO-PIPS-AI-BOT-v2.5.0-debug.apk

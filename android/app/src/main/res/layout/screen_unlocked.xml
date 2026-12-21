@@ -45,7 +45,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
-                android:text="v2.5.0"
+                android:text="v2.5.1"
                 android:textColor="@color/muted"
                 android:textSize="11sp" />
 
