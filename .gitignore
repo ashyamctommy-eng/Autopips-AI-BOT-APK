@@ -5,6 +5,8 @@ storage/apk/*
 !storage/apk/.gitkeep
 storage/receipts/*
 !storage/receipts/.gitkeep
+storage/api-setup-proofs/*
+!storage/api-setup-proofs/.gitkeep
 .env
 *.log
 *.apk

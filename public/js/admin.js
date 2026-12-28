@@ -11,7 +11,7 @@
     licenses: [],
     versions: [],
     downloads: [],
-    queue: { stage1: [], stage2: [] },
+    queue: { stage1: [], stage2: [], apiSetup: [] },
     settings: null,
     plans: [],
     statuses: [],
@@ -19,14 +19,13 @@
     tab: 'subscribers',
   };
 
-  const PLAN_DAYS = { basic: 30, pro: 90, lifetime: 0 };
-
   const TAB_META = {
     subscribers: ['Subscriber control', 'Approve payments, unlock access and manage licenses.'],
     vault: ['License vault', 'Issue, activate, reset and revoke subscriber keys.'],
     apk: ['APK manager', 'Publish private builds and audit gated downloads.'],
-    payments: ['Payment queues', 'Review entry payments and security upgrade proofs.'],
-    settings: ['Plans & charges', 'Pricing, messages, wallets and custom status labels.'],
+    payments: ['Payment queues', 'Review entry payments, security upgrade proofs and API setup fees.'],
+    plans: ['Plans manager', 'Create custom plans and edit names, prices, durations and descriptions.'],
+    settings: ['Plans & charges', 'Pricing, API setup fee, messages, wallets and custom status labels.'],
     logs: ['Audit trail', 'Every access change, license event and APK action.'],
   };
 
@@ -123,6 +122,7 @@
     $('#billingForm').addEventListener('submit', saveBilling);
     $('#messagesForm').addEventListener('submit', saveMessages);
     $('#statusForm').addEventListener('submit', createCustomStatus);
+    $('#planCreateForm').addEventListener('submit', handleCreatePlan);
 
     $('#generateForm').addEventListener('submit', handleGenerate);
     $('#bulkForm').addEventListener('submit', handleBulkGenerate);
@@ -139,6 +139,7 @@
     });
 
     $('#adminShell').addEventListener('click', handleShellClick);
+    $('#adminShell').addEventListener('submit', handleShellSubmit);
   }
 
   function switchTab(tab) {
@@ -167,7 +168,12 @@
       if (action === 'license') return openLicenseModal(id);
       if (action === 'status') return openStatusModal(id);
       if (action === 'stage2') return openStage2Modal(id);
+      if (action === 'plan') return openPlanModal(id);
+      if (action === 'apisetup') return openApiSetupModal(id);
     }
+
+    const apiSetupReview = event.target.closest('[data-api-setup-review]');
+    if (apiSetupReview) return openApiSetupModal(Number(apiSetupReview.dataset.userId));
 
     const licenseAction = event.target.closest('[data-license-action]');
     if (licenseAction) {
@@ -199,12 +205,16 @@
     renderVersions();
     renderDownloads();
     renderPayments();
+    renderPlans();
     renderSettings();
     renderLogs();
     renderUserSelect();
     $('#navSubscribers').textContent = state.stats ? state.stats.totalSubscribers : state.users.length;
     $('#navLicenses').textContent = state.licenses.length;
-    $('#navPayments').textContent = (state.queue.stage1 || []).length + (state.queue.stage2 || []).length;
+    $('#navPayments').textContent =
+      (state.queue.stage1 || []).length +
+      (state.queue.stage2 || []).length +
+      (state.queue.apiSetup || []).filter((user) => user.apiSetup && user.apiSetup.status === 'PENDING_REVIEW').length;
   }
 
   function renderKpis() {
@@ -290,6 +300,8 @@
         if (user.status === 'ACTIVE_UNLOCKED') {
           actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="stage2" data-user-id="${user.id}">${icon('shield')} Step 2</button>`);
         }
+        actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="plan" data-user-id="${user.id}">${icon('layers')} Plan</button>`);
+        actions.push(`<button class="btn btn-ghost btn-xs" type="button" data-user-action="apisetup" data-user-id="${user.id}">${icon('cpu')} API setup</button>`);
         const stageLabel = user.currentStage === 'complete' ? 'Complete' : user.currentStage === 'stage2' ? 'Stage 2 of 2' : 'Stage 1 of 2';
         const stage2Label = user.stage2 ? String(user.stage2.status).replace(/_/g, ' ') : '—';
         const accessBadge = user.displayStatus
@@ -311,6 +323,7 @@
             <td data-label="License">${licenseCell}</td>
             <td data-label="Access">
               ${accessBadge}
+              ${user.apiSetup && user.apiSetup.status !== 'NOT_SUBMITTED' ? `<div class="cell-sub">API setup: ${e(user.apiSetup.statusLabel || user.apiSetup.status)}</div>` : ''}
               ${resetPending ? `<div class="cell-sub" style="color:#fcd34d">${icon('phone')} Reset requested</div>` : ''}
             </td>
             <td class="cell-actions" data-label="Actions"><div class="actions">${actions.join('')}</div></td>
@@ -489,6 +502,35 @@
           </tr>`).join('')
         : `<tr><td colspan="6" class="table-empty">${icon('shield')}<div>No security upgrade proofs waiting.</div></td></tr>`;
     }
+
+    const apiSetup = state.queue.apiSetup || [];
+    const pendingApiSetup = apiSetup.filter((user) => user.apiSetup && user.apiSetup.status === 'PENDING_REVIEW').length;
+    const s3 = $('#apiSetupQueueSummary');
+    if (s3) s3.textContent = `${pendingApiSetup} API setup proof${pendingApiSetup === 1 ? '' : 's'} pending · ${apiSetup.length} submission${apiSetup.length === 1 ? '' : 's'} on record.`;
+    const t3 = $('#apiSetupQueueRows');
+    if (t3) {
+      if (!apiSetup.length) {
+        t3.innerHTML = `<tr><td colspan="7" class="table-empty">${icon('cpu')}<div>No API setup proofs submitted yet.</div></td></tr>`;
+      } else {
+        const tone = { PAID: 'emerald', PENDING_REVIEW: 'blue', REJECTED: 'red' };
+        t3.innerHTML = apiSetup.map((user) => {
+          const setup = user.apiSetup || {};
+          const amountLabel = setup.amount != null ? `${(Number(setup.amount) / 100).toFixed(2)} ${e(setup.currency || 'USD')}` : `${Number(state.settings && state.settings.apiSetup ? state.settings.apiSetup.price : 200).toFixed(2)} ${e(state.settings ? state.settings.currency : 'USD')}`;
+          const statusLabel = setup.statusLabel || String(setup.status || '').replace(/_/g, ' ');
+          const badgeTone = tone[setup.status] || 'slate';
+          return `
+          <tr>
+            <td data-label="Subscriber"><div class="cell-main">${e(user.email)}</div><div class="cell-sub">${e(user.planName || '—')}</div></td>
+            <td data-label="Amount"><span class="cell-key">${amountLabel}</span></td>
+            <td data-label="Reference"><span class="cell-key">${e(setup.ref || '—')}</span></td>
+            <td data-label="Proof">${setup.hasProof ? `<a class="receipt-link" href="/api/admin/users/${user.id}/api-setup/proof" target="_blank" rel="noopener">${icon('receipt')} View</a>` : '—'}</td>
+            <td data-label="Submitted" class="muted-cell">${e(window.APIPS.fmtDateTime(setup.submittedAt))}</td>
+            <td data-label="Status"><span class="badge badge-${badgeTone}"><span class="dot"></span>${e(statusLabel)}</span>${setup.note ? `<div class="cell-sub">${e(setup.note)}</div>` : ''}</td>
+            <td data-label="Action" class="cell-actions"><button class="btn btn-primary btn-xs" type="button" data-api-setup-review data-user-id="${user.id}">Review / mark</button></td>
+          </tr>`;
+        }).join('');
+      }
+    }
   }
 
   function renderSettings() {
@@ -507,6 +549,11 @@
     setValue('settingSecurityPrice', Number(settings.security.price).toFixed(2));
     setValue('settingSecurityName', settings.security.name);
     setValue('settingSecurityDesc', settings.security.description);
+    setValue('settingApiSetupTitle', settings.apiSetup ? settings.apiSetup.title : 'API Setup');
+    setValue('settingApiSetupPrice', Number(settings.apiSetup ? settings.apiSetup.price : 200).toFixed(2));
+    setValue('settingApiSetupMessage', settings.apiSetup ? settings.apiSetup.message : '');
+    setValue('settingApiSetupExtra', settings.apiSetup ? settings.apiSetup.extraOptions : '');
+    setValue('settingSupportEmail', settings.supportEmail || '');
     setValue('walletTrc20', settings.wallets.trc20);
     setValue('walletErc20', settings.wallets.erc20);
     setValue('walletBank', settings.wallets.bank);
@@ -552,6 +599,13 @@
             price: Number($('#settingSecurityPrice').value),
             description: $('#settingSecurityDesc').value.trim(),
           },
+          apiSetup: {
+            title: $('#settingApiSetupTitle').value.trim(),
+            price: Number($('#settingApiSetupPrice').value),
+            message: $('#settingApiSetupMessage').value.trim(),
+            extraOptions: $('#settingApiSetupExtra').value.trim(),
+          },
+          supportEmail: $('#settingSupportEmail').value.trim(),
           wallets: {
             trc20: $('#walletTrc20').value.trim(),
             erc20: $('#walletErc20').value.trim(),
@@ -883,7 +937,10 @@
             method: 'POST',
             body: {
               user_id: user.id,
-              duration_days: PLAN_DAYS[user.plan] !== undefined ? PLAN_DAYS[user.plan] : 30,
+              duration_days: (() => {
+                const plan = state.plans.find((item) => item.id === user.plan);
+                return plan && plan.durationDays !== undefined ? plan.durationDays : 30;
+              })(),
               max_devices: 1,
               notes: 'Generated from subscriber license panel',
             },
@@ -1044,6 +1101,177 @@
         window.APIPS.setLoading(button, false);
       }
     });
+  }
+
+  /* ------------------------------------------------------------ plans & API setup admin */
+
+  function renderPlans() {
+    const host = $('#planManagerList');
+    if (!host) return;
+    const summary = $('#planManagerSummary');
+    if (summary) summary.textContent = `${state.plans.length} plan${state.plans.length === 1 ? '' : 's'} available. Edit details below or assign a plan per subscriber from Subscribers → Plan.`;
+    if (!state.plans.length) {
+      host.innerHTML = `<div class="muted tiny">No plans configured.</div>`;
+      return;
+    }
+    host.innerHTML = state.plans.map((plan) => `
+      <form class="section-card" data-plan-edit-form data-plan-id="${e(plan.id)}" style="padding:14px">
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <b>${e(plan.name)}</b>
+          <span class="badge badge-${plan.custom ? 'blue' : 'slate'}"><span class="dot"></span>${plan.custom ? 'Custom' : 'Built-in'}</span>
+        </div>
+        <div class="admin-form-grid">
+          <div class="field" style="margin:0"><label>Name</label><input class="input" data-edit-plan-name maxlength="60" value="${e(plan.name)}" required></div>
+          <div class="field" style="margin:0"><label>Price (${e(state.settings ? state.settings.currency : 'USD')})</label><input class="input mono" data-edit-plan-price type="number" min="1" step="0.01" value="${Number(plan.price).toFixed(2)}" required></div>
+          <div class="field" style="margin:0"><label>Duration (days, 0 = lifetime)</label><input class="input mono" data-edit-plan-duration type="number" min="0" step="1" value="${Number(plan.durationDays)}" required></div>
+          <div class="field" style="margin:0"><label>Description</label><input class="input" data-edit-plan-desc maxlength="300" value="${e(plan.description || '')}"></div>
+        </div>
+        <button class="btn btn-primary btn-sm mt-12" type="submit" data-save-plan="${e(plan.id)}">${icon('check')} Save plan</button>
+      </form>`).join('');
+  }
+
+  async function handleCreatePlan(event) {
+    event.preventDefault();
+    const button = event.target.querySelector('button[type="submit"]');
+    const payload = {
+      name: $('#newPlanName').value.trim(),
+      price: Number($('#newPlanPrice').value),
+      durationDays: Number($('#newPlanDuration').value),
+      description: $('#newPlanDescription').value.trim(),
+    };
+    if (payload.name.length < 2) return toast('Enter a plan name.', 'error');
+    if (!Number.isFinite(payload.price) || payload.price < 1) return toast('Enter a valid price.', 'error');
+    if (!Number.isInteger(payload.durationDays) || payload.durationDays < 0) return toast('Duration must be 0 or more whole days.', 'error');
+    window.APIPS.setLoading(button, true, 'Creating…');
+    try {
+      await api('/api/admin/plans', { method: 'POST', body: payload });
+      event.target.reset();
+      $('#newPlanDuration').value = '90';
+      await loadAll(true);
+      toast('Custom plan created.', 'success');
+    } catch (err) {
+      toast(err.message || 'Could not create plan.', 'error');
+    } finally {
+      window.APIPS.setLoading(button, false);
+    }
+  }
+
+  async function handleShellSubmit(event) {
+    const form = event.target.closest('[data-plan-edit-form]');
+    if (!form) return;
+    event.preventDefault();
+    const id = form.dataset.planId;
+    const button = form.querySelector('[data-save-plan]');
+    const payload = {
+      name: form.querySelector('[data-edit-plan-name]').value.trim(),
+      price: Number(form.querySelector('[data-edit-plan-price]').value),
+      durationDays: Number(form.querySelector('[data-edit-plan-duration]').value),
+      description: form.querySelector('[data-edit-plan-desc]').value.trim(),
+    };
+    if (payload.name.length < 2) return toast('Enter a plan name.', 'error');
+    if (!Number.isFinite(payload.price) || payload.price < 1) return toast('Enter a valid price.', 'error');
+    if (!Number.isInteger(payload.durationDays) || payload.durationDays < 0) return toast('Duration must be 0 or more whole days.', 'error');
+    window.APIPS.setLoading(button, true, 'Saving…');
+    try {
+      await api(`/api/admin/plans/${encodeURIComponent(id)}`, { method: 'PUT', body: payload });
+      await loadAll(true);
+      toast('Plan updated.', 'success');
+    } catch (err) {
+      toast(err.message || 'Could not update plan.', 'error');
+      window.APIPS.setLoading(button, false);
+    }
+  }
+
+  function openPlanModal(userId) {
+    const user = findUser(userId);
+    if (!user) return;
+    const body = `
+      <p class="muted tiny" style="margin-bottom:12px">Current plan: <b>${e(user.planName || 'Not selected')}</b>. Changes persist and appear in the subscriber portal after refresh.</p>
+      <div class="field">
+        <label for="planAssignSelect">Assign plan</label>
+        <select class="select" id="planAssignSelect">
+          ${state.plans.map((plan) => `<option value="${e(plan.id)}" ${plan.id === user.plan ? 'selected' : ''}>${e(plan.name)} — $${Number(plan.price).toFixed(2)} · ${plan.durationDays === 0 ? 'Lifetime' : `${plan.durationDays} days`}</option>`).join('')}
+        </select>
+        <p class="form-help">An unactivated license adopts the new duration. An active license's expiry is recalculated from its activation date.</p>
+      </div>
+      <button class="btn btn-primary full" type="button" id="planAssignSave">${icon('check')} Save plan assignment</button>`;
+    modal({ title: `Assign plan · ${user.email}`, body });
+    $('#planAssignSave').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const planId = $('#planAssignSelect').value;
+      if (!planId) return toast('Select a plan.', 'error');
+      window.APIPS.setLoading(button, true, 'Saving…');
+      try {
+        const result = await api(`/api/admin/users/${user.id}/plan`, {
+          method: 'POST',
+          body: { plan: planId },
+        });
+        closeModal();
+        await loadAll(true);
+        toast(`Plan assigned: ${result.plan.name}${result.licenseUpdated ? ' (license duration updated)' : ''}.`, 'success');
+      } catch (err) {
+        toast(err.message || 'Could not assign plan.', 'error');
+        window.APIPS.setLoading(button, false);
+      }
+    });
+  }
+
+  function openApiSetupModal(userId) {
+    const user = findUser(userId);
+    if (!user) return;
+    const setup = user.apiSetup || {};
+    const amount = setup.amount != null
+      ? `${(Number(setup.amount) / 100).toFixed(2)} ${e(setup.currency || 'USD')}`
+      : `${Number(state.settings && state.settings.apiSetup ? state.settings.apiSetup.price : 200).toFixed(2)} ${e(state.settings ? state.settings.currency : 'USD')}`;
+    const statusLabel = setup.statusLabel || String(setup.status || 'Not submitted').replace(/_/g, ' ');
+    modal({
+      title: `API setup fee · ${user.email}`,
+      subtitle: 'Review the proof and mark the fee Paid, Pending or Rejected.',
+      body: `
+        <div class="detail-grid">
+          <div class="detail-item"><span>Status</span><b>${e(statusLabel)}</b></div>
+          <div class="detail-item"><span>Amount</span><b>${amount}</b></div>
+          <div class="detail-item"><span>Method</span><b>${e(setup.method || '—')}</b></div>
+          <div class="detail-item"><span>Reference</span><b class="mono">${e(setup.ref || '—')}</b></div>
+          <div class="detail-item"><span>Submitted</span><b>${e(setup.submittedAt ? window.APIPS.fmtDateTime(setup.submittedAt) : '—')}</b></div>
+          <div class="detail-item"><span>Reviewed</span><b>${e(setup.reviewedAt ? window.APIPS.fmtDateTime(setup.reviewedAt) : '—')}</b></div>
+        </div>
+        ${setup.hasProof ? `<a class="btn btn-ghost btn-sm full mb-0" href="/api/admin/users/${user.id}/api-setup/proof" target="_blank" rel="noopener">${icon('receipt')} View payment proof (${e(setup.proofName || 'file')})</a>` : `<div class="notice amber" style="margin-bottom:12px">${icon('alert')}<span>No proof file has been submitted yet.</span></div>`}
+        ${setup.note ? `<div class="notice blue mt-16">${icon('scroll')}<span>Previous note: ${e(setup.note)}</span></div>` : ''}
+        <div class="field mt-16">
+          <label for="apiSetupReviewNote">Review note (optional)</label>
+          <textarea class="textarea" id="apiSetupReviewNote" maxlength="500" placeholder="e.g. Verified TRC20 transfer"></textarea>
+        </div>
+        <div class="modal-actions-grid">
+          <button class="btn btn-success" type="button" id="apiSetupPaid">${icon('check')} Mark Paid</button>
+          <button class="btn btn-ghost" type="button" id="apiSetupPending">${icon('clock')} Mark Pending</button>
+          <button class="btn btn-danger" type="button" id="apiSetupRejected">${icon('x')} Mark Rejected</button>
+        </div>`,
+      wide: true,
+    });
+    const bind = (id, status, label) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.addEventListener('click', async () => {
+        const note = $('#apiSetupReviewNote').value.trim();
+        window.APIPS.setLoading(btn, true, 'Saving…');
+        try {
+          await api(`/api/admin/users/${user.id}/api-setup/status`, {
+            method: 'POST',
+            body: { status, note },
+          });
+          closeModal();
+          await loadAll(true);
+          toast(`API setup marked ${label}.`, 'success');
+        } catch (err) {
+          toast(err.message || 'Could not update API setup status.', 'error');
+          window.APIPS.setLoading(btn, false);
+        }
+      });
+    };
+    bind('apiSetupPaid', 'PAID', 'Paid');
+    bind('apiSetupPending', 'PENDING_REVIEW', 'Pending');
+    bind('apiSetupRejected', 'REJECTED', 'Rejected');
   }
 
   /* ------------------------------------------------------------ APK */

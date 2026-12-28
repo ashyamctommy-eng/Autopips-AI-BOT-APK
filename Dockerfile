@@ -32,7 +32,7 @@ COPY public ./public
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
-    && mkdir -p /data/storage/apk /data/storage/receipts \
+    && mkdir -p /data/storage/apk /data/storage/receipts /data/storage/api-setup-proofs \
     && chown -R node:node /app /data
 
 EXPOSE 3000

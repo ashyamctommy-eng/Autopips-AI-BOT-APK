@@ -30,8 +30,9 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'));
 const STORAGE_DIR = path.resolve(process.env.STORAGE_DIR || path.join(ROOT, 'storage'));
 const APK_DIR = path.join(STORAGE_DIR, 'apk');
 const RECEIPT_DIR = path.join(STORAGE_DIR, 'receipts');
+const API_SETUP_DIR = path.join(STORAGE_DIR, 'api-setup-proofs');
 
-for (const dir of [DATA_DIR, STORAGE_DIR, APK_DIR, RECEIPT_DIR]) {
+for (const dir of [DATA_DIR, STORAGE_DIR, APK_DIR, RECEIPT_DIR, API_SETUP_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -156,6 +157,7 @@ const config = {
   STORAGE_DIR,
   APK_DIR,
   RECEIPT_DIR,
+  API_SETUP_DIR,
   PORT: Number(process.env.PORT || 3000),
   HOST: process.env.HOST || '0.0.0.0',
   NODE_ENV,

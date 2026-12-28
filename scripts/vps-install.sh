@@ -196,7 +196,7 @@ create_user_and_dirs() {
   install -d -o root -g root -m 0755 "$APP_DIR"
   install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_ROOT"
   install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$DATA_DIR" "$STORAGE_DIR"
-  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$STORAGE_DIR/apk" "$STORAGE_DIR/receipts"
+  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 0750 "$STORAGE_DIR/apk" "$STORAGE_DIR/receipts" "$STORAGE_DIR/api-setup-proofs"
   ok "Service user and data directories ready"
 }
 

@@ -5,7 +5,7 @@
 [![Node.js](https://img.shields.io/badge/Node.js-24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Express](https://img.shields.io/badge/Express-4-000000?logo=express&logoColor=white)](https://expressjs.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-embedded-003B57?logo=sqlite&logoColor=white)](https://sqlite.org/)
-[![Tests](https://img.shields.io/badge/tests-80%20passing-10B981)](#test)
+[![Tests](https://img.shields.io/badge/tests-159%20passing-10B981)](#test)
 [![License](https://img.shields.io/badge/license-Proprietary-2563EB)](#license)
 
 A complete full-stack portal for **AUTO PIPS AI BOT (Scalping Edition)**: a mobile-first subscriber dashboard, an administrator command center, a cryptographic license activation engine, gated `.apk` distribution, and the `POST /api/v1/license/verify` endpoint used by the Android app on launch and every 15 minutes while trading.
@@ -45,8 +45,8 @@ The application is built with **Node.js 24 + Express + SQLite**, ships with no f
 
 | Capability | What it does |
 | --- | --- |
-| **Subscriber portal** | Email/password registration, two-tier pricing, manual entry payment, device activation card, license key reveal, self-activation, device binding, reset requests, and a staged APK download with a 95% pause |
-| **Admin command center** | KPI cards, subscriber stage table, both payment review queues, gate controls, plans and charges manager, message editor, custom status labels, license vault, APK manager, download logs and audit trail |
+| **Subscriber portal** | Email/password registration, two-tier pricing, manual entry payment, device activation card, license key reveal, self-activation, device binding, reset requests, a staged APK download with a 95% pause, and a license-gated API Setup fee with MT5 connection form |
+| **Admin command center** | KPI cards, subscriber stage table, payment and API setup review queues, gate controls, persisted plans manager with per-client assignment, client lock/unlock, message editor, custom status labels, license vault, APK manager, download logs and audit trail |
 | **License engine** | `APIPS-XXXX-XXXX-XXXX` keys, HMAC lookup, AES-256-GCM encrypted vault copy, expiry, first-login binding, and device mismatch protection |
 | **Android gateway** | Public JSON verification endpoint with account, expiry, revocation, and HWID checks |
 | **Private distribution** | APK files live outside the static web root; the download route returns 403 until Stage 2 is cleared, so no APK bytes are served at 95% |
@@ -124,9 +124,9 @@ flowchart LR
 
 **Two tiers, one gate.** Stage 1 unlocks the license and the download panel. Stage 2 is the security upgrade. The browser simulates package preparation to 95% and pauses; the server still returns `403 STAGE2_REQUIRED` until an administrator clears Stage 2. No APK bytes are sent before that.
 
-**One volume, one writer.** The database and both private file directories live under the same persistent mount. On Railway that mount is `/data`; on the VPS it is `/var/lib/autopips` (`data/` for SQLite, `storage/` for APKs and receipts). SQLite is a single-file database, so run **one replica only**. Do not scale this service horizontally or run Railway and the VPS against separate copies of the same database at the same time.
+**One volume, one writer.** The database and all private file directories live under the same persistent mount. On Railway that mount is `/data`; on the VPS it is `/var/lib/autopips` (`data/` for SQLite, `storage/` for APKs, receipts and API setup proofs). SQLite is a single-file database, so run **one replica only**. Do not scale this service horizontally or run Railway and the VPS against separate copies of the same database at the same time.
 
-The container entrypoint starts as root only long enough to create `/data/storage/apk`, `/data/storage/receipts`, and fix ownership, then drops to the unprivileged `node` user before `server.js` starts.
+The container entrypoint starts as root only long enough to create `/data/storage/apk`, `/data/storage/receipts`, `/data/storage/api-setup-proofs`, and fix ownership, then drops to the unprivileged `node` user before `server.js` starts.
 
 ---
 
@@ -157,6 +157,17 @@ The portal has **two independent layers**: the account/Stage 1 status, and the S
 
 Custom statuses are display labels with a badge colour. They do not change access; the stock account status and Stage 2 status remain the source of truth.
 
+### API setup fee and MT5 gate
+
+| API setup status | Meaning | MT5 connection |
+| --- | --- | --- |
+| `NOT_SUBMITTED` | No API setup proof submitted yet | Hidden and rejected server-side |
+| `PENDING_REVIEW` | Proof uploaded (image or PDF); admin review pending | Hidden and rejected server-side |
+| `REJECTED` | Admin rejected the proof, with an optional note | Hidden and rejected server-side |
+| `PAID` | Admin verified the API setup fee | Form available; mock connection returns the simulated security-fee message |
+
+API Setup only appears after the subscriber's license is activated and verified (`licensePassed: true`, shown as **✅ Passed**). Locked accounts cannot reach the license, API Setup or MT5 endpoints even with a direct request. All API setup payment proofs require administrator review; nothing is auto-confirmed.
+
 All entry and Stage 2 payments are manual. A submitted proof moves the account to `UNDER_REVIEW`; nothing auto-activates on payment, and an administrator must approve every proof. Approving the entry proof opens the Stage 2 gate but never clears Stage 2 or serves the APK.
 
 Default subscriber copy (all editable in **Admin → Settings**):
@@ -181,7 +192,9 @@ Default subscriber copy (all editable in **Admin → Settings**):
 5. **Click download.** The progress bar runs smoothly to **95%**, pauses for one second, and reveals the **Step 2 of 2** security upgrade panel with its price and payment instructions. No APK bytes are streamed.
 6. **Pay Stage 2** with the configured wallet instructions and submit the reference and receipt. The proof enters the Stage 2 review queue.
 7. **Admin clears Stage 2.** The APK route starts serving the file; on an open subscriber page, polling resumes the bar from 95% to 100% and downloads the APK.
-8. **Heartbeat.** The Android app calls `POST /api/v1/license/verify` at launch and every 15 minutes. The response includes `stage2_cleared` for diagnostics.
+8. **API Setup.** Once the license is active and verified (**✅ Passed**), an **API Setup** card shows the default **200 USD** fee (admin-editable), the configured USDT (TRC20) wallet with a copy button, any additional payment options, and a Contact Admin link. The subscriber uploads an image or PDF proof plus an optional transaction reference; status becomes **Pending Review** until an admin marks it Paid, Pending or Rejected.
+9. **MT5 connection.** Only when the admin marks the API setup fee **Paid** does the MT5 form appear (Broker name, Server name, MT5 Login ID, masked password with show/hide). Submitting shows **Connecting…** and the mock service intentionally returns: “Security setup required: Your account has not yet been updated with the required security package. Please contact the administrator to complete the security-fee payment.” Broker/server/login are kept; the password is never stored, logged or echoed.
+10. **Heartbeat.** The Android app calls `POST /api/v1/license/verify` at launch and every 15 minutes. The response includes `stage2_cleared` for diagnostics.
 
 ---
 
@@ -189,10 +202,11 @@ Default subscriber copy (all editable in **Admin → Settings**):
 
 - **KPI cards:** total subscribers, active and unlocked, pending payment (including under review), locked out, and active licenses.
 - **Subscriber table:** search by email, plan, transaction hash, license key or custom label; see **Stage 1 / Stage 2 / Complete**, entry proof, license state and device count.
-- **Access actions:** **Unlock**, **Lock out**, **Mark pending**, and **Label**. Locking ends live browser sessions and cuts off verification and APK downloads.
+- **Access actions:** **Unlock**, **Lock out**, **Mark pending**, **Plan** assignment, **API setup** review, and **Label**. Locking ends live browser sessions and cuts off license, API Setup, MT5 and APK access server-side; unlocking restores access without deleting plan, proof, payment or license data.
 - **Step 2 controls:** open or close the gate, approve the security upgrade, reject a proof, and view the Stage 2 receipt.
-- **Payment queues:** separate Stage 1 entry proofs and Stage 2 security upgrade proofs.
-- **Plans & charges:** edit each entry plan price and description, the security upgrade name/price/description, currency and wallet addresses.
+- **Payment queues:** separate Stage 1 entry proofs, Stage 2 security upgrade proofs, and an API setup payment queue with private image/PDF proof viewer and Paid / Pending / Rejected decisions (optional note, all logged).
+- **Plans manager:** create custom plans, edit name/price/durationDays/description for built-in or custom plans, and assign a plan to an individual client. Plan changes persist and update an unactivated or active license duration.
+- **Plans & charges:** edit each entry plan price and description, the security upgrade name/price/description, API setup title/fee/message/extra payment options, contact email, currency and wallet addresses.
 - **Subscriber messages:** edit the pending, review, active and locked banner copy, the Step 2 gate copy and the completion copy.
 - **Status labels:** stock statuses plus custom labels with a badge colour, assignable from the subscriber table with one click.
 - **License vault:** generate and assign keys, bulk-generate, force activate, reset HWID, revoke, and assign standalone keys.
@@ -220,9 +234,17 @@ Unlocking is **manual only**. There is no card processor and no automatic activa
 3. The subscriber submits the Stage 2 reference and receipt; the proof enters **Stage 2 queue**.
 4. An administrator approves it. The APK download unlocks and the progress reaches 100%.
 
+### API setup fee flow
+
+1. After the license is verified and active, the **API Setup** card appears with the exact message “An API setup fee is required before connecting your MT5 account to your broker.”, the default **200 USD** amount, and the configured USDT (TRC20) wallet address with a copy button.
+2. The subscriber sends the fee, optionally enters a transaction reference, and uploads an image (PNG/JPG/WEBP/GIF) or PDF proof up to 6 MB. Files are validated by MIME type, size and file signature, stored with random names in `storage/api-setup-proofs/`, and served only to the owner or an administrator.
+3. Submitting sets the status to **Pending Review**; the portal never claims an automatic blockchain or payment confirmation.
+4. An administrator reviews the proof in **Admin → Payments → API setup payment queue** and marks it **Paid**, **Pending** or **Rejected** (optional note), all recorded in `action_logs`.
+5. Only **Paid** unlocks the MT5 connection form. The demo mock connector in `src/mt5-connector.js` always returns the controlled security-fee failure message; it never contacts a broker or requires external credentials.
+
 ### Payment settings
 
-Entry prices, the security upgrade price, currency, descriptions and wallet addresses are edited in **Admin → Settings**. The banner and proof form use those values immediately. `BANK_INSTRUCTIONS` is optional: when set, bank transfer appears as a manual method in the proof form; when empty, it is hidden entirely.
+Entry prices, the security upgrade price, API setup title/fee/message/extra options, contact email, currency, descriptions and wallet addresses are edited in **Admin → Settings**. The banner and proof form use those values immediately. `BANK_INSTRUCTIONS` is optional: when set, bank transfer appears as a manual method in the proof form; when empty, it is hidden entirely.
 
 ---
 
@@ -981,7 +1003,7 @@ If the VPS has a blocking problem:
 npm test
 ```
 
-The suite boots an isolated server with temporary data/storage and covers 80 checks:
+The suite boots an isolated server with temporary data/storage and covers 159 checks:
 
 - registration, session persistence, and payment-proof upload
 - admin receipt access, unlock, lock, pending, and audit logging
@@ -994,14 +1016,23 @@ The suite boots an isolated server with temporary data/storage and covers 80 che
 - gated APK download, APK upload, edit, and publish
 - license revocation, expiry, and one-click renewal
 - bulk key generation
+- API Setup and MT5 endpoints rejected without an active/passed license (including unactivated licenses and locked accounts)
+- API Setup screen config: 200 USD fee, configured USDT TRC20 wallet, copy button, extra payment options, Contact Admin, license ✅ Passed
+- proof upload validation: image and PDF accepted, bad type, spoofed signature and oversize rejected, status becomes Pending Review without confirmation claim
+- admin API setup queue, private proof access, and Paid/Pending/Rejected decisions gating MT5
+- MT5 required-field validation, exact simulated security-fee message, password never stored/logged/echoed
+- custom plan create/edit/assign persistence and client refresh visibility, including license duration sync
+- lock/unlock server-side across refresh and a real server restart, preserving plan, proof, payment and license data
+- non-admin 403 checks on all new admin endpoints
+- demo flow with no external MT5, broker, USDT or payment-gateway services
 
-It prints `All 80 checks passed.` on success.
+It prints `All 159 checks passed.` on success.
 
 ### Test the production container
 
-The image was verified with a bind-mounted `/data` directory and the 80-check suite against the running container. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
+The image is designed to run with a bind-mounted `/data` directory; the suite can be run against the container with the same isolated flow. After a container restart, the SQLite database, uploaded APK, and payment receipt were all still present and the license still verified.
 
-The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live 80-check run can only be verified on a real VPS.
+The VPS installer was exercised in a Debian 12 container with `--test-mode`: it installed Node 24 and Caddy, created the `autopips` user and directories, copied the app, ran `npm ci`, generated the mode-600 `.env`, and validated the systemd unit and Caddyfile. The real systemd start, ufw activation, Caddy certificate issuance, ntfy service start, and live check run can only be verified on a real VPS.
 
 ```bash
 docker build -t auto-pips-portal .
@@ -1022,7 +1053,7 @@ docker run -d --name apips-test \
 curl -fsS http://127.0.0.1:3199/api/health
 ```
 
-The container check uses the 80-check suite.
+The container check uses the same test suite.
 
 Run the suite against that container:
 
@@ -1046,11 +1077,12 @@ curl -fsS http://127.0.0.1:3199/api/health
 ```text
 server.js                 Express app, two-tier gate, license, APK and admin routes
 src/config.js             Env loading, plans, wallets, generated local secrets
-src/db.js                 SQLite schema, settings, statuses, stage 2, audit logging
+src/db.js                 SQLite schema, settings, plans, API setup status, MT5 attempts, audit logging
 src/crypto.js             Key generation, HMAC lookup, AES-GCM vault copy
+src/mt5-connector.js      Mock MT5 connection service (controlled security-fee failure)
 src/demo-apk.js           Generates the local-only placeholder APK (not committed)
 public/                   Mobile-first portal, admin console, design system and JS
-scripts/smoke-test.js     End-to-end test (80 assertions)
+scripts/smoke-test.js     End-to-end test (159 assertions)
 scripts/vps-install.sh    One-command Ubuntu/Debian VPS installer
 scripts/vps-uninstall.sh  Reversible VPS uninstaller
 docs/screenshots/         README preview images
@@ -1061,6 +1093,7 @@ railway.json              Railway builder, health check and restart policy
 data/                     Runtime SQLite DB and local credentials (git-ignored)
 storage/apk/              Private APK storage (git-ignored)
 storage/receipts/         Private payment receipts (git-ignored)
+storage/api-setup-proofs/ Private API setup image/PDF proofs (git-ignored)
 ```
 
 ---
@@ -1075,6 +1108,9 @@ storage/receipts/         Private payment receipts (git-ignored)
 | GET | `/api/me` | session | Current user, license, APK metadata, config |
 | POST | `/api/payment/submit` | session | Stage 1 plan, method, tx hash, receipt upload |
 | POST | `/api/payment/stage2/submit` | session | Stage 2 security upgrade proof |
+| POST | `/api/api-setup/proof` | session + passed license | Upload API setup fee image/PDF proof + optional ref |
+| GET | `/api/api-setup/proof` | session + passed license | Owner views their private API setup proof |
+| POST | `/api/mt5/connect` | session + passed license + setup Paid | Mock MT5 connection (controlled security-fee failure) |
 | POST | `/api/license/activate` | session | Portal self-activation |
 | POST | `/api/license/device-reset-request` | session | Ask admin to clear HWID |
 | GET | `/api/apk/latest` | session | Active build metadata |
@@ -1083,7 +1119,13 @@ storage/receipts/         Private payment receipts (git-ignored)
 | GET | `/api/admin/stats` | admin | KPI counters |
 | GET | `/api/admin/users` | admin | Search/filter subscribers |
 | POST | `/api/admin/users/:id/status` | admin | Unlock / lock / mark pending |
-| GET | `/api/admin/payment-queue` | admin | Stage 1 and Stage 2 review queues |
+| POST/PUT | `/api/admin/users/:id/plan` | admin | Assign/modify a client's plan |
+| GET | `/api/admin/payment-queue` | admin | Stage 1, Stage 2 and API setup review queues |
+| GET | `/api/admin/api-setup-queue` | admin | API setup payment proof queue |
+| GET | `/api/admin/users/:id/api-setup/proof` | admin | API setup image/PDF proof viewer |
+| POST | `/api/admin/users/:id/api-setup/status` | admin | Mark API setup fee Paid / Pending / Rejected |
+| GET/POST | `/api/admin/plans` | admin | List / create custom plans |
+| PUT | `/api/admin/plans/:id` | admin | Edit plan name, price, duration, description |
 | POST | `/api/admin/users/:id/stage2/gate` | admin | Open/close the security upgrade gate |
 | POST | `/api/admin/users/:id/stage2/clear` | admin | Approve Stage 2 and unlock APK |
 | POST | `/api/admin/users/:id/stage2/reject` | admin | Reject Stage 2 proof |
