@@ -6,7 +6,7 @@ set -eu
 : "${DATA_DIR:=/data}"
 : "${STORAGE_DIR:=/data/storage}"
 
-mkdir -p "$DATA_DIR" "$STORAGE_DIR/apk" "$STORAGE_DIR/receipts"
+mkdir -p "$DATA_DIR" "$STORAGE_DIR/apk" "$STORAGE_DIR/receipts" "$STORAGE_DIR/api-setup-proofs"
 
 if [ "$(id -u)" = "0" ]; then
   chown -R node:node "$DATA_DIR" "$STORAGE_DIR"

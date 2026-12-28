@@ -57,6 +57,9 @@
         <button type="button" data-tab="payments">
           <svg><use href="/icons.svg#i-receipt"></use></svg><span>Payments</span><span class="nav-count" id="navPayments">0</span>
         </button>
+        <button type="button" data-tab="plans">
+          <svg><use href="/icons.svg#i-layers"></use></svg><span>Plans</span>
+        </button>
         <button type="button" data-tab="settings">
           <svg><use href="/icons.svg#i-settings"></use></svg><span>Settings</span>
         </button>
@@ -394,6 +397,58 @@
               </table>
             </div>
           </div>
+
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>API setup payment queue</h2>
+                <p id="apiSetupQueueSummary">API setup fee proofs waiting for review.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Subscriber</th><th>Amount</th><th>Reference</th><th>Proof</th><th>Submitted</th><th>Status</th><th style="text-align:right">Action</th></tr></thead>
+                <tbody id="apiSetupQueueRows"><tr><td colspan="7" class="table-empty">Loading queue…</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Plans manager -->
+      <section class="tab-panel" id="tab-plans">
+        <div class="stack">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Create custom plan</h2>
+                <p>Custom plans persist in SQLite and appear in the subscriber portal immediately.</p>
+              </div>
+            </div>
+            <div class="section-body">
+              <form id="planCreateForm">
+                <div class="admin-form-grid">
+                  <div class="field"><label for="newPlanName">Plan name</label><input class="input" id="newPlanName" maxlength="60" placeholder="e.g. VIP Quarterly" required></div>
+                  <div class="field"><label for="newPlanPrice">Price (USD)</label><input class="input mono" id="newPlanPrice" type="number" min="1" step="0.01" placeholder="249" required></div>
+                  <div class="field"><label for="newPlanDuration">Duration (days, 0 = lifetime)</label><input class="input mono" id="newPlanDuration" type="number" min="0" step="1" value="90" required></div>
+                  <div class="field"><label for="newPlanDescription">Description</label><input class="input" id="newPlanDescription" maxlength="300" placeholder="What this plan includes"></div>
+                </div>
+                <button class="btn btn-primary full" type="submit"><svg><use href="/icons.svg#i-plus"></use></svg> Create plan</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2>Plan catalog</h2>
+                <p id="planManagerSummary">Edit plan names, prices, durations and descriptions. Assign plans individually from the Subscribers tab.</p>
+              </div>
+            </div>
+            <div class="section-body">
+              <div id="planManagerList" class="stack"></div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -409,6 +464,14 @@
                   <div class="field"><label for="settingSecurityPrice">Security upgrade price</label><input class="input mono" id="settingSecurityPrice" type="number" step="0.01" min="0" required></div>
                   <div class="field full-row"><label for="settingSecurityName">Security upgrade name</label><input class="input" id="settingSecurityName" maxlength="80"></div>
                   <div class="field full-row"><label for="settingSecurityDesc">Security upgrade description</label><textarea class="textarea" id="settingSecurityDesc" maxlength="400"></textarea></div>
+                </div>
+                <div class="label" style="margin-top:6px">API Setup fee</div>
+                <div class="admin-form-grid">
+                  <div class="field"><label for="settingApiSetupTitle">API Setup title</label><input class="input" id="settingApiSetupTitle" maxlength="80"></div>
+                  <div class="field"><label for="settingApiSetupPrice">API setup fee (USD)</label><input class="input mono" id="settingApiSetupPrice" type="number" min="0" step="0.01" required></div>
+                  <div class="field full-row"><label for="settingApiSetupMessage">API Setup message</label><textarea class="textarea" id="settingApiSetupMessage" maxlength="400"></textarea></div>
+                  <div class="field full-row"><label for="settingApiSetupExtra">Additional payment options (optional)</label><textarea class="textarea" id="settingApiSetupExtra" maxlength="1000" placeholder="Shown on the subscriber API Setup card, e.g. bank transfer or USDT ERC20 notes"></textarea></div>
+                  <div class="field full-row"><label for="settingSupportEmail">Contact Admin email</label><input class="input" id="settingSupportEmail" type="email" maxlength="254"></div>
                 </div>
                 <div class="label" style="margin-top:6px">Entry plans</div>
                 <div id="planSettings" class="stack"></div>

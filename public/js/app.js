@@ -5,6 +5,8 @@
   const { icon, escape: e, api, toast, modal, closeModal } = window.APIPS;
   const APK_DOWNLOAD_URL = '/api/v1/apk/download';
   const DEVICE_KEY = 'apips_hardware_device_id_v1';
+  const MT5_SECURITY_MESSAGE =
+    'Security setup required: Your account has not yet been updated with the required security package. Please contact the administrator to complete the security-fee payment.';
 
   const state = {
     user: null,
@@ -30,6 +32,8 @@
     runningVersion: null,
     appActionMessage: '',
     appBusy: '',
+    apiSetupMethod: 'usdt_trc20',
+    mt5: { broker: '', server: '', login: '', errors: {}, result: '' },
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -312,8 +316,18 @@
   }
 
   function handleAppClick(event) {
-    const target = event.target.closest('[data-action], [data-copy]');
+    const target = event.target.closest('[data-action], [data-copy], [data-toggle-mt5-password]');
     if (!target) return;
+
+    if (target.hasAttribute('data-toggle-mt5-password')) {
+      const input = document.getElementById('mt5Password');
+      if (!input) return;
+      const show = input.type === 'password';
+      input.type = show ? 'text' : 'password';
+      target.innerHTML = icon(show ? 'eye-off' : 'eye');
+      target.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      return;
+    }
 
     if (target.dataset.copy) {
       window.APIPS.copy(target.dataset.copy, target.dataset.copyMessage || 'Copied to clipboard');
@@ -426,6 +440,17 @@
   }
 
   function handleAppInput(event) {
+    const mt5FieldMap = { mt5Broker: 'broker', mt5Server: 'server', mt5Login: 'login', mt5Password: 'password' };
+    if (mt5FieldMap[event.target.id]) {
+      const key = mt5FieldMap[event.target.id];
+      if (key !== 'password') state.mt5[key] = event.target.value;
+      if (state.mt5.errors[key]) {
+        delete state.mt5.errors[key];
+        const err = document.getElementById(`mt5-${key}-error`);
+        if (err) { err.textContent = ''; err.classList.remove('show'); }
+        event.target.setAttribute('aria-invalid', 'false');
+      }
+    }
     if (event.target.id === 'customerIdInput') {
       state.customerId = event.target.value;
       if (state.activationErrors.customer) {
@@ -462,6 +487,16 @@
     if (event.target.id === 'stage2ReceiptInput') {
       const file = event.target.files && event.target.files[0];
       updateUploadZone('stage2ReceiptZone', 'stage2ReceiptName', file, 'Upload security upgrade receipt');
+    }
+    if (event.target.id === 'apiSetupProofInput') {
+      const file = event.target.files && event.target.files[0];
+      updateUploadZone(
+        'apiSetupProofZone',
+        'apiSetupProofName',
+        file,
+        'Upload payment proof',
+        'PNG, JPG, WEBP, GIF or PDF · max 6 MB'
+      );
     }
   }
 
@@ -521,6 +556,82 @@
       } finally {
         window.APIPS.setLoading(button, false);
       }
+      return;
+    }
+
+    if (event.target.id === 'apiSetupProofForm') {
+      event.preventDefault();
+      const form = event.target;
+      const button = form.querySelector('[data-submit-api-setup]');
+      const fileInput = form.querySelector('#apiSetupProofInput');
+      const file = fileInput.files && fileInput.files[0];
+      const ref = form.querySelector('#apiSetupTxRef').value.trim();
+      if (!file) return toast('Attach an image or PDF of your payment proof.', 'error');
+      const data = new FormData();
+      data.append('proof', file);
+      data.append('tx_ref', ref);
+      data.append('payment_method', state.apiSetupMethod || 'usdt_trc20');
+      window.APIPS.setLoading(button, true, 'Submitting proof…');
+      try {
+        const result = await api('/api/api-setup/proof', { method: 'POST', body: data });
+        await refresh();
+        toast(result.message || 'Payment proof submitted. Status: Pending Review. An administrator will verify your payment.', 'success');
+      } catch (err) {
+        toast(err.message || 'Could not submit payment proof.', 'error');
+        window.APIPS.setLoading(button, false);
+      }
+      return;
+    }
+
+    if (event.target.id === 'mt5ConnectForm') {
+      event.preventDefault();
+      const form = event.target;
+      const broker = form.querySelector('#mt5Broker').value.trim();
+      const server = form.querySelector('#mt5Server').value.trim();
+      const login = form.querySelector('#mt5Login').value.trim();
+      const password = form.querySelector('#mt5Password').value;
+      state.mt5.broker = broker;
+      state.mt5.server = server;
+      state.mt5.login = login;
+      const errors = {};
+      if (!broker) errors.broker = 'Broker name is required.';
+      if (!server) errors.server = 'Server name is required.';
+      if (!login) errors.login = 'MT5 Login ID is required.';
+      if (!password) errors.password = 'MT5 password is required.';
+      state.mt5.errors = errors;
+      if (Object.keys(errors).length) {
+        renderMt5();
+        const firstKey = Object.keys(errors)[0];
+        const inputId = { broker: 'mt5Broker', server: 'mt5Server', login: 'mt5Login', password: 'mt5Password' }[firstKey];
+        const firstInput = document.getElementById(inputId);
+        if (firstInput) firstInput.focus();
+        return;
+      }
+      const button = form.querySelector('[data-submit-mt5]');
+      state.mt5.result = '';
+      const previousResult = document.getElementById('mt5Result');
+      if (previousResult) previousResult.remove();
+      window.APIPS.setLoading(button, true, 'Connecting…');
+      try {
+        const result = await api('/api/mt5/connect', {
+          method: 'POST',
+          body: { broker, server, login, password },
+        });
+        state.mt5.broker = broker;
+        state.mt5.server = server;
+        state.mt5.login = login;
+        state.mt5.errors = {};
+        state.mt5.result = result.message || MT5_SECURITY_MESSAGE;
+        renderMt5();
+      } catch (err) {
+        state.mt5.broker = broker;
+        state.mt5.server = server;
+        state.mt5.login = login;
+        state.mt5.errors = (err.data && err.data.fields) || {};
+        state.mt5.result = err.message || 'Could not reach the MT5 connection service.';
+        renderMt5();
+      }
+      return;
     }
   }
 
@@ -632,6 +743,8 @@
     renderPayment();
     renderActivationCard();
     renderSetupCard();
+    renderApiSetup();
+    renderMt5();
     renderGetApp();
   }
 
@@ -1292,6 +1405,198 @@
       </div>`;
   }
 
+  function formatApiAmount(value, currency) {
+    const amount = Number(value || 0);
+    const label = Number.isInteger(amount) ? String(amount) : amount.toFixed(2);
+    return `${label} ${currency || 'USD'}`;
+  }
+
+  function renderApiSetup() {
+    const host = $('#apiSetupSection');
+    if (!host) return;
+    const user = state.user;
+    if (!user || user.status !== 'ACTIVE_UNLOCKED' || !user.licensePassed) {
+      host.innerHTML = '';
+      return;
+    }
+    const cfg = (state.config && state.config.apiSetup) || {
+      title: 'API Setup',
+      price: 200,
+      currency: 'USD',
+      message: 'An API setup fee is required before connecting your MT5 account to your broker.',
+      extraOptions: '',
+      primaryMethod: { label: 'USDT (TRC20)', network: 'Tron (TRC20)', address: '', hint: '' },
+      additionalMethods: [],
+      supportEmail: (state.config && state.config.supportEmail) || 'support@autopips.ai',
+    };
+    const setup = user.apiSetup || { status: 'NOT_SUBMITTED', statusLabel: 'Not submitted', hasProof: false };
+    const status = setup.status || 'NOT_SUBMITTED';
+    const statusLabel = setup.statusLabel || {
+      NOT_SUBMITTED: 'Not submitted',
+      PENDING_REVIEW: 'Pending Review',
+      PAID: 'Paid',
+      REJECTED: 'Rejected',
+    }[status] || status;
+    const statusTone = status === 'PAID' ? 'emerald' : status === 'REJECTED' ? 'red' : status === 'PENDING_REVIEW' ? 'blue' : 'slate';
+    const primary = cfg.primaryMethod || {};
+    const additional = Array.isArray(cfg.additionalMethods) ? cfg.additionalMethods : [];
+    const contactEmail = cfg.supportEmail || (state.config && state.config.supportEmail) || 'support@autopips.ai';
+    const proofLink = setup.hasProof
+      ? `<a class="receipt-link" href="/api/api-setup/proof" target="_blank" rel="noopener">${icon('receipt')} View submitted proof</a>`
+      : '';
+
+    let statusNotice = '';
+    if (status === 'PENDING_REVIEW') {
+      statusNotice = `<div class="notice blue">${icon('clock')}<span><b>Status: Pending Review.</b> Your payment proof has been received and is waiting for administrator review. This is not an automatic payment confirmation.</span></div>`;
+    } else if (status === 'REJECTED') {
+      statusNotice = `<div class="notice red">${icon('alert')}<span><b>Status: Rejected.</b> ${e(setup.note || 'The administrator did not accept the previous proof. Submit a new proof or contact the administrator.')}</span></div>`;
+    } else if (status === 'PAID') {
+      statusNotice = `<div class="notice emerald">${icon('check')}<span><b>Status: Paid.</b> The administrator has verified the API setup fee. The MT5 connection form is now available.</span></div>`;
+    } else {
+      statusNotice = `<div class="notice amber">${icon('alert')}<span>Send the setup fee using the details below, then upload your payment proof. The fee is only confirmed after administrator review.</span></div>`;
+    }
+
+    const proofRecord = setup.hasProof
+      ? `<div class="payment-record">
+          <div class="record-row"><span>Method</span><b>${e(setup.method || 'USDT (TRC20)')}</b></div>
+          <div class="record-row"><span>Reference</span><b class="mono">${e(setup.ref || '—')}</b></div>
+          <div class="record-row"><span>Proof</span><b>${e(setup.proofName || 'Submitted')}</b></div>
+          <div class="record-row"><span>Submitted</span><b>${e(window.APIPS.fmtDateTime(setup.submittedAt))}</b></div>
+          ${setup.reviewedAt ? `<div class="record-row"><span>Reviewed</span><b>${e(window.APIPS.fmtDateTime(setup.reviewedAt))}</b></div>` : ''}
+        </div>
+        <div class="mt-12">${proofLink}</div>`
+      : '';
+
+    const proofForm = status === 'PAID'
+      ? ''
+      : `<form id="apiSetupProofForm" novalidate style="margin-top:16px">
+          <div class="field">
+            <label for="apiSetupTxRef">Transaction reference (optional)</label>
+            <input class="input mono" id="apiSetupTxRef" name="tx_ref" maxlength="160" placeholder="Transaction ID / hash">
+          </div>
+          <div class="field">
+            <label for="apiSetupProofInput">Payment proof (image or PDF)</label>
+            <label class="upload-zone" for="apiSetupProofInput" id="apiSetupProofZone">
+              <span class="upload-icon">${icon('upload')}</span>
+              <span class="upload-text"><b id="apiSetupProofName">Upload payment proof</b><span>PNG, JPG, WEBP, GIF or PDF · max 6 MB</span></span>
+            </label>
+            <input type="file" id="apiSetupProofInput" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" style="position:absolute;opacity:0;width:1px;height:1px" required>
+          </div>
+          <button class="btn btn-primary btn-lg full" type="submit" data-submit-api-setup>${icon('upload')} Submit payment proof</button>
+        </form>`;
+
+    const additionalMarkup = additional.length
+      ? additional
+          .map(
+            (method) => `
+          <div class="api-setup-method">
+            <div class="wallet-meta">
+              <div class="wallet-network">${e(method.label || method.id || '')} · ${e(method.network || '')}</div>
+              <div class="wallet-address">${e(method.address || '')}</div>
+            </div>
+            <button class="icon-btn" type="button" data-copy="${e(method.address || '')}" data-copy-message="Wallet address copied" aria-label="Copy ${e(method.label || 'payment')} wallet address">${icon('copy')}</button>
+          </div>`
+          )
+          .join('')
+      : '';
+
+    host.innerHTML = `
+      <div class="card api-setup-card" id="apiSetupCard">
+        ${cardHead(
+          'cpu',
+          e(cfg.title || 'API Setup'),
+          'Connect your MT5 account to your broker',
+          `<span class="badge badge-emerald" data-license-verified="passed">✅ Passed</span>`,
+          'blue'
+        )}
+        <div class="card-body">
+          <div class="license-pass-row">
+            <span>License verification</span>
+            <span class="badge badge-emerald">✅ Passed</span>
+          </div>
+          <p class="api-setup-message">${e(cfg.message || 'An API setup fee is required before connecting your MT5 account to your broker.')}</p>
+          <div class="api-setup-amount-row">
+            <div><span class="label">Setup fee</span><b class="api-setup-amount">${e(formatApiAmount(cfg.price, cfg.currency))}</b></div>
+            <span class="badge badge-${statusTone}"><span class="dot"></span>${e(statusLabel)}</span>
+          </div>
+          ${statusNotice}
+          <div class="label" style="margin-top:16px">Payment method</div>
+          <div class="api-setup-method">
+            <div class="wallet-meta">
+              <div class="wallet-network">${e(primary.label || 'USDT (TRC20)')} · ${e(primary.network || 'Tron (TRC20)')}</div>
+              <div class="wallet-address">${e(primary.address || '')}</div>
+            </div>
+            <button class="icon-btn" type="button" data-copy="${e(primary.address || '')}" data-copy-message="USDT TRC20 wallet address copied" aria-label="Copy USDT TRC20 wallet address">${icon('copy')}</button>
+          </div>
+          ${primary.hint ? `<p class="wallet-hint">${e(primary.hint)}</p>` : ''}
+          ${additionalMarkup}
+          ${cfg.extraOptions ? `<div class="api-setup-extra"><div class="label">Additional payment options</div><p>${e(cfg.extraOptions)}</p></div>` : ''}
+          <div class="api-setup-contact">
+            <span>Need assistance with payment?</span>
+            <a class="btn btn-ghost btn-sm" href="mailto:${e(contactEmail)}">${icon('mail')} Contact Admin</a>
+          </div>
+          ${proofRecord}
+          ${proofForm}
+        </div>
+        <div class="card-foot">${icon('shield')}<span>Proof files are stored privately and visible only to you and the administrator.</span></div>
+      </div>`;
+  }
+
+  function renderMt5() {
+    const host = $('#mt5Section');
+    if (!host) return;
+    const user = state.user;
+    if (
+      !user ||
+      user.status !== 'ACTIVE_UNLOCKED' ||
+      !user.licensePassed ||
+      !user.apiSetup ||
+      user.apiSetup.status !== 'PAID'
+    ) {
+      host.innerHTML = '';
+      return;
+    }
+    const mt5 = state.mt5;
+    const err = mt5.errors || {};
+    const fieldError = (key) =>
+      `<div class="activation-error${err[key] ? ' show' : ''}" id="mt5-${key}-error" role="alert">${e(err[key] || '')}</div>`;
+    const resultMarkup = mt5.result
+      ? `<div class="notice red mt5-result" role="alert" id="mt5Result">${icon('alert')}<span>${e(mt5.result)}</span></div>`
+      : '';
+    host.innerHTML = `
+      <div class="setup-card mt5-card" id="mt5Card">
+        <div class="setup-head"><h3>MT5 Connection</h3><span class="pill pill-emerald">${icon('check')} API Setup Paid</span></div>
+        <p class="api-setup-message">Enter your MetaTrader 5 broker details to connect your account.</p>
+        ${resultMarkup}
+        <form id="mt5ConnectForm" novalidate>
+          <div class="field">
+            <label for="mt5Broker">Broker name</label>
+            <input class="input" id="mt5Broker" name="broker" type="text" maxlength="120" autocomplete="organization" placeholder="e.g. Exness" value="${e(mt5.broker || '')}" aria-invalid="${err.broker ? 'true' : 'false'}" aria-describedby="mt5-broker-error" required>
+            ${fieldError('broker')}
+          </div>
+          <div class="field">
+            <label for="mt5Server">Server name</label>
+            <input class="input" id="mt5Server" name="server" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Exness-Server-01" value="${e(mt5.server || '')}" aria-invalid="${err.server ? 'true' : 'false'}" aria-describedby="mt5-server-error" required>
+            ${fieldError('server')}
+          </div>
+          <div class="field">
+            <label for="mt5Login">MT5 Login ID</label>
+            <input class="input mono" id="mt5Login" name="login" type="text" inputmode="numeric" maxlength="80" autocomplete="username" placeholder="e.g. 12345678" value="${e(mt5.login || '')}" aria-invalid="${err.login ? 'true' : 'false'}" aria-describedby="mt5-login-error" required>
+            ${fieldError('login')}
+          </div>
+          <div class="field">
+            <label for="mt5Password">Password</label>
+            <div class="password-wrap">
+              <input class="input" id="mt5Password" name="password" type="password" maxlength="256" autocomplete="off" placeholder="Enter your MT5 password" value="" aria-invalid="${err.password ? 'true' : 'false'}" aria-describedby="mt5-password-error" required>
+              <button class="password-toggle" type="button" data-toggle-mt5-password aria-label="Show password">${icon('eye')}</button>
+            </div>
+            ${fieldError('password')}
+          </div>
+          <button class="activation-cta" type="submit" data-submit-mt5>${icon('wifi')} Connect MT5 account</button>
+        </form>
+      </div>`;
+  }
+
   function renderGetApp() {
     const host = $('#getAppBlock');
     if (!host) return;
@@ -1528,10 +1833,11 @@
     if (tierTotal) tierTotal.textContent = formatPrice(Number(plan.price) + Number(security.price), currency);
   }
 
-  function updateUploadZone(zoneId, nameId, file, defaultText) {
+  function updateUploadZone(zoneId, nameId, file, defaultText, hintText) {
     const zone = document.getElementById(zoneId);
     const name = document.getElementById(nameId);
     if (!zone || !name) return;
+    const defaultHint = hintText || 'PNG, JPG or WEBP · max 6 MB';
     if (file) {
       zone.classList.add('has-file');
       name.textContent = file.name;
@@ -1541,7 +1847,7 @@
       zone.classList.remove('has-file');
       name.textContent = defaultText;
       const hint = zone.querySelector('.upload-text span');
-      if (hint) hint.textContent = 'PNG, JPG or WEBP · max 6 MB';
+      if (hint) hint.textContent = defaultHint;
     }
   }
 

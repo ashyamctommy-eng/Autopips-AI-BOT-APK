@@ -21,6 +21,8 @@ const {
   saveSettings,
   getPlanCatalog,
   getPaymentMethods,
+  getApiSetupConfig,
+  API_SETUP_STATUS_LABELS,
   getStockStatuses,
   getCustomStatuses,
   getCustomStatus,
@@ -35,6 +37,7 @@ const {
   sha256,
   randomToken,
 } = require('./src/crypto');
+const mt5Connector = require('./src/mt5-connector');
 
 const app = express();
 app.disable('x-powered-by');
@@ -267,8 +270,24 @@ function getPublicConfig() {
       address: m.address,
       hint: m.hint,
     })),
-    supportEmail: config.SUPPORT_EMAIL,
+    apiSetup: getApiSetupConfig(),
+    supportEmail: settings.supportEmail || config.SUPPORT_EMAIL,
   };
+}
+
+function getApiSetupQueueRows() {
+  return db
+    .prepare(
+      `SELECT * FROM users
+       WHERE role = 'user' AND (api_setup_status != 'NOT_SUBMITTED' OR api_setup_proof_file IS NOT NULL)
+       ORDER BY CASE api_setup_status
+         WHEN 'PENDING_REVIEW' THEN 0
+         WHEN 'REJECTED' THEN 1
+         ELSE 2
+       END, api_setup_submitted_at ASC`
+    )
+    .all()
+    .map(userToPublic);
 }
 
 function issueLicense({ userId = null, durationDays = 30, maxDevices = 1, createdBy = 'system', notes = null }) {
@@ -328,6 +347,89 @@ function removeApkFile(filename) {
   fs.promises.unlink(full).catch(() => {});
 }
 
+function removeApiSetupProofFile(filename) {
+  if (!filename) return;
+  const full = path.join(config.API_SETUP_DIR, path.basename(filename));
+  fs.promises.unlink(full).catch(() => {});
+}
+
+function getPassedLicenseForUser(user) {
+  if (!user || user.role !== 'user' || user.status !== 'ACTIVE_UNLOCKED') return null;
+  const license = getLicenseForUser(user.id);
+  if (!license || license.status !== 'ACTIVE') return null;
+  if (license.expires_at && new Date(license.expires_at).getTime() <= Date.now()) return null;
+  return license;
+}
+
+function requirePassedLicense(req, res, next) {
+  expireStaleLicenses();
+  const fresh = getUserRow(req.user.id);
+  if (!fresh || fresh.role !== 'user') {
+    return res.status(403).json({ error: 'FORBIDDEN', message: 'Subscriber access required.' });
+  }
+  if (fresh.status === 'LOCKED_SUSPENDED') {
+    return res.status(403).json({
+      error: 'ACCOUNT_LOCKED',
+      message: 'Your account is locked by the administrator. Contact support to restore access.',
+    });
+  }
+  if (fresh.status !== 'ACTIVE_UNLOCKED') {
+    return res.status(403).json({
+      error: 'LICENSE_REQUIRED',
+      message: 'Verify and activate your license before using API Setup or MT5 connection.',
+    });
+  }
+  const license = getPassedLicenseForUser(fresh);
+  if (!license) {
+    return res.status(403).json({
+      error: 'LICENSE_REQUIRED',
+      message: 'Your license is not active yet. Verify and activate your license first.',
+    });
+  }
+  req.user = fresh;
+  req.license = license;
+  next();
+}
+
+function apiSetupProofContentType(filename) {
+  const ext = path.extname(filename || '').toLowerCase();
+  return {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.pdf': 'application/pdf',
+  }[ext] || 'application/octet-stream';
+}
+
+function hasValidProofSignature(filePath, ext) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const head = Buffer.alloc(16);
+    const bytes = fs.readSync(fd, head, 0, 16, 0);
+    const magic = head.subarray(0, bytes);
+    if (ext === '.pdf') return magic.subarray(0, 5).toString('ascii') === '%PDF-';
+    if (ext === '.png') return magic.length >= 8 && magic.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    if (ext === '.jpg') return magic.length >= 3 && magic[0] === 0xff && magic[1] === 0xd8 && magic[2] === 0xff;
+    if (ext === '.gif') {
+      const sig = magic.subarray(0, 6).toString('ascii');
+      return sig === 'GIF87a' || sig === 'GIF89a';
+    }
+    if (ext === '.webp') {
+      return magic.length >= 12 && magic.subarray(0, 4).toString('ascii') === 'RIFF' && magic.subarray(8, 12).toString('ascii') === 'WEBP';
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* File uploads                                                        */
 /* ------------------------------------------------------------------ */
@@ -353,6 +455,33 @@ const uploadReceipt = multer({
   fileFilter: (req, file, cb) => {
     const ok = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.mimetype);
     if (!ok) return cb(new Error('Receipt must be a PNG, JPG, WEBP or GIF image.'));
+    cb(null, true);
+  },
+});
+
+const API_SETUP_PROOF_EXT = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'application/pdf': '.pdf',
+};
+
+const apiSetupProofStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, config.API_SETUP_DIR),
+  filename: (req, file, cb) => {
+    const ext = API_SETUP_PROOF_EXT[file.mimetype] || '.bin';
+    cb(null, `api-setup-${Date.now()}-${crypto.randomBytes(12).toString('hex')}${ext}`);
+  },
+});
+
+const uploadApiSetupProof = multer({
+  storage: apiSetupProofStorage,
+  limits: { fileSize: 6 * 1024 * 1024, files: 1, fields: 12, parts: 16 },
+  fileFilter: (req, file, cb) => {
+    if (!API_SETUP_PROOF_EXT[file.mimetype]) {
+      return cb(new Error('Proof must be a PNG, JPG, WEBP, GIF image or PDF document.'));
+    }
     cb(null, true);
   },
 });
@@ -585,6 +714,153 @@ app.post('/api/payment/stage2/submit', requireUser, uploadReceipt.single('receip
   } catch (err) {
     cleanup();
     throw err;
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* Subscriber: API setup fee proof                                     */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/api-setup/proof', requireUser, requirePassedLicense, (req, res) => {
+  const fresh = getUserRow(req.user.id);
+  if (!fresh || !fresh.api_setup_proof_file) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'No API setup proof is on file.' });
+  }
+  const filePath = path.join(config.API_SETUP_DIR, path.basename(fresh.api_setup_proof_file));
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'FILE_MISSING', message: 'Proof file is missing from storage.' });
+  }
+  res.setHeader('Content-Type', apiSetupProofContentType(fresh.api_setup_proof_file));
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.sendFile(filePath);
+});
+
+app.post(
+  '/api/api-setup/proof',
+  requireUser,
+  requirePassedLicense,
+  uploadApiSetupProof.single('proof'),
+  (req, res) => {
+    const cleanup = () => req.file && removeApiSetupProofFile(req.file.filename);
+    try {
+      if (req.user.api_setup_status === 'PAID') {
+        cleanup();
+        return res.status(409).json({
+          error: 'API_SETUP_ALREADY_PAID',
+          message: 'Your API setup fee is already marked as paid by the administrator.',
+        });
+      }
+      if (!req.file) {
+        return res.status(400).json({ error: 'PROOF_REQUIRED', message: 'Attach an image or PDF of your payment proof.' });
+      }
+      const ext = API_SETUP_PROOF_EXT[req.file.mimetype] || '';
+      if (!ext || !hasValidProofSignature(req.file.path, ext)) {
+        cleanup();
+        return res.status(400).json({
+          error: 'UPLOAD',
+          message: 'Proof must be a valid PNG, JPG, WEBP, GIF image or PDF document.',
+        });
+      }
+      const ref = text(req.body?.tx_ref, 160);
+      const methodId = text(req.body?.payment_method, 30).toLowerCase();
+      const methods = getPaymentMethods();
+      const method = methodId && methods[methodId] ? methods[methodId] : null;
+      const methodLabel = methodId === 'usdt_trc20' || !method ? 'USDT (TRC20)' : method.label;
+      const apiSetup = getApiSetupConfig();
+      const previous = req.user.api_setup_proof_file;
+      const ts = nowIso();
+      db.prepare(
+        `UPDATE users SET
+          api_setup_status = 'PENDING_REVIEW', api_setup_ref = ?, api_setup_method = ?,
+          api_setup_proof_file = ?, api_setup_proof_name = ?, api_setup_submitted_at = ?,
+          api_setup_reviewed_at = NULL, api_setup_reviewed_by = NULL, api_setup_note = NULL,
+          api_setup_amount = ?, api_setup_currency = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        ref || null,
+        methodLabel,
+        req.file.filename,
+        text(req.file.originalname, 200) || 'payment-proof',
+        ts,
+        Math.round(Number(apiSetup.price) * 100),
+        apiSetup.currency,
+        ts,
+        req.user.id
+      );
+      if (previous && previous !== req.file.filename) removeApiSetupProofFile(previous);
+      logAction({
+        actorEmail: req.user.email,
+        action: 'API_SETUP_PROOF_SUBMITTED',
+        targetEmail: req.user.email,
+        details: `${apiSetup.title} (${Number(apiSetup.price)} ${apiSetup.currency}) via ${methodLabel}${ref ? `; ref ${ref}` : ''} · status Pending Review`,
+      });
+      res.json({
+        user: userToPublic(getUserRow(req.user.id)),
+        message: 'Payment proof submitted. Status: Pending Review. An administrator will verify your payment.',
+      });
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
+  }
+);
+
+/* ------------------------------------------------------------------ */
+/* Subscriber: MT5 connection (gated by API setup fee)                 */
+/* ------------------------------------------------------------------ */
+
+app.post('/api/mt5/connect', requireUser, requirePassedLicense, async (req, res, next) => {
+  try {
+    if (req.user.api_setup_status !== 'PAID') {
+      return res.status(403).json({
+        error: 'API_SETUP_REQUIRED',
+        message: 'The API setup fee must be marked Paid by the administrator before connecting MT5.',
+        apiSetupStatus: req.user.api_setup_status || 'NOT_SUBMITTED',
+      });
+    }
+    const broker = text(req.body?.broker, 120);
+    const server = text(req.body?.server, 120);
+    const login = text(req.body?.login, 80);
+    const password = String(req.body?.password == null ? '' : req.body.password);
+    const fields = {};
+    if (!broker) fields.broker = 'Broker name is required.';
+    if (!server) fields.server = 'Server name is required.';
+    if (!login) fields.login = 'MT5 Login ID is required.';
+    if (!password) fields.password = 'MT5 password is required.';
+    else if (password.length > 256) fields.password = 'Password is too long.';
+    if (Object.keys(fields).length) {
+      return res.status(400).json({
+        error: 'VALIDATION',
+        message: 'Complete all required MT5 connection fields.',
+        fields,
+      });
+    }
+
+    const result = await mt5Connector.connect({ broker, server, login, password });
+    const ts = nowIso();
+    // Persist only non-sensitive attempt metadata. The password is never stored.
+    db.prepare(
+      `INSERT INTO mt5_connection_attempts (user_id, broker, server, login, status, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(req.user.id, broker, server, login, result.connected ? 'CONNECTED' : 'FAILED', result.code || null, ts);
+    logAction({
+      actorEmail: req.user.email,
+      action: 'MT5_CONNECTION_ATTEMPT',
+      targetEmail: req.user.email,
+      details: `${broker} · ${server} · login ${login} · ${result.code || 'FAILED'}`,
+      createdAt: ts,
+    });
+    return res.json({
+      ok: false,
+      connected: false,
+      status: result.code || 'FAILED',
+      code: result.code || 'FAILED',
+      message: result.message,
+      attemptedAt: ts,
+    });
+  } catch (err) {
+    next(err);
   }
 });
 
@@ -889,6 +1165,9 @@ app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
   const pendingResets = db
     .prepare(`SELECT COUNT(*) AS n FROM device_reset_requests WHERE status = 'PENDING'`)
     .get().n;
+  const apiSetupReview = db
+    .prepare(`SELECT COUNT(*) AS n FROM users WHERE role = 'user' AND api_setup_status = 'PENDING_REVIEW'`)
+    .get().n;
   res.json({
     totalSubscribers,
     active,
@@ -900,6 +1179,7 @@ app.get('/api/admin/stats', requireUser, requireAdmin, (req, res) => {
     stage2Complete,
     totalDownloads,
     pendingResets,
+    apiSetupReview,
   });
 });
 
@@ -926,14 +1206,27 @@ app.put('/api/admin/settings', requireUser, requireAdmin, (req, res) => {
     for (const plan of getPlanCatalog()) {
       const input = req.body.plans[plan.id];
       if (!input) continue;
-      const price = Number(input.price);
+      const price = Number(input.price ?? plan.price);
       if (!Number.isFinite(price) || price < 1 || price > 100000) {
         return res.status(400).json({ error: 'VALIDATION', message: `Invalid price for ${plan.name}.` });
       }
-      patch.plans[plan.id] = {
+      const entry = {
         price: Math.round(price * 100) / 100,
-        description: text(input.description ?? current.plans[plan.id].description, 300),
+        description: text(input.description ?? current.plans[plan.id]?.description ?? plan.description, 300),
       };
+      if (input.name !== undefined) {
+        const name = text(input.name, 60);
+        if (name.length < 2) return res.status(400).json({ error: 'VALIDATION', message: `Invalid name for ${plan.name}.` });
+        entry.name = name;
+      }
+      if (input.durationDays !== undefined) {
+        const days = Number(input.durationDays);
+        if (!Number.isInteger(days) || days < 0 || days > 3650) {
+          return res.status(400).json({ error: 'VALIDATION', message: `Invalid duration for ${plan.name}.` });
+        }
+        entry.durationDays = days;
+      }
+      patch.plans[plan.id] = entry;
     }
   }
   if (req.body?.security !== undefined) {
@@ -958,6 +1251,28 @@ app.put('/api/admin/settings', requireUser, requireAdmin, (req, res) => {
       erc20: text(req.body.wallets.erc20, 200),
       bank: text(req.body.wallets.bank, 1000),
     };
+  }
+  if (req.body?.apiSetup !== undefined) {
+    const input = req.body.apiSetup || {};
+    const price = Number(input.price ?? current.apiSetup.price);
+    if (!Number.isFinite(price) || price < 0 || price > 100000) {
+      return res.status(400).json({ error: 'VALIDATION', message: 'Invalid API setup fee.' });
+    }
+    patch.apiSetup = {
+      title: text(input.title ?? current.apiSetup.title, 80) || 'API Setup',
+      price: Math.round(price * 100) / 100,
+      message:
+        text(input.message ?? current.apiSetup.message, 400) ||
+        'An API setup fee is required before connecting your MT5 account to your broker.',
+      extraOptions: text(input.extraOptions ?? current.apiSetup.extraOptions, 1000),
+    };
+  }
+  if (req.body?.supportEmail !== undefined) {
+    const email = text(req.body.supportEmail, 254).toLowerCase();
+    if (!isEmail(email)) {
+      return res.status(400).json({ error: 'VALIDATION', message: 'Enter a valid support/admin contact email.' });
+    }
+    patch.supportEmail = email;
   }
   if (req.body?.messages !== undefined) {
     patch.messages = {};
@@ -999,6 +1314,90 @@ app.delete('/api/admin/statuses/:id', requireUser, requireAdmin, (req, res) => {
   db.prepare('DELETE FROM custom_statuses WHERE id = ?').run(status.id);
   logAction({ actorEmail: req.user.email, action: 'CUSTOM_STATUS_DELETED', targetEmail: null, details: status.label });
   res.json({ ok: true, statuses: getStatusCatalog() });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin: plans manager                                                */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/admin/plans', requireUser, requireAdmin, (req, res) => {
+  res.json({ plans: getPlanCatalog() });
+});
+
+app.post('/api/admin/plans', requireUser, requireAdmin, (req, res) => {
+  const name = text(req.body?.name, 60);
+  if (name.length < 2) return res.status(400).json({ error: 'VALIDATION', message: 'Plan name must be at least 2 characters.' });
+  const price = Number(req.body?.price);
+  if (!Number.isFinite(price) || price < 1 || price > 100000) {
+    return res.status(400).json({ error: 'VALIDATION', message: 'Enter a valid plan price.' });
+  }
+  const durationDays = Number(req.body?.durationDays);
+  if (!Number.isInteger(durationDays) || durationDays < 0 || durationDays > 3650) {
+    return res.status(400).json({ error: 'VALIDATION', message: 'Duration must be 0 (lifetime) or a whole number of days up to 3650.' });
+  }
+  const description = text(req.body?.description, 300);
+  const existingIds = new Set([...Object.keys(config.PLANS), ...getPlanCatalog().map((plan) => plan.id)]);
+  let id;
+  do {
+    id = `custom_${crypto.randomBytes(4).toString('hex')}`;
+  } while (existingIds.has(id));
+  const settings = getSettings();
+  saveSettings({
+    plans: {
+      [id]: {
+        custom: true,
+        name,
+        price: Math.round(price * 100) / 100,
+        durationDays,
+        description,
+        currency: settings.currency || 'USD',
+        createdAt: nowIso(),
+      },
+    },
+  });
+  const plan = getPlanCatalog().find((item) => item.id === id);
+  logAction({
+    actorEmail: req.user.email,
+    action: 'PLAN_CREATED',
+    targetEmail: null,
+    details: `${name} · ${Math.round(price * 100) / 100} ${settings.currency || 'USD'} · ${durationDays === 0 ? 'Lifetime' : `${durationDays} days`}`,
+  });
+  res.status(201).json({ plan, plans: getPlanCatalog() });
+});
+
+app.put('/api/admin/plans/:id', requireUser, requireAdmin, (req, res) => {
+  const id = text(req.params.id, 60);
+  const current = getPlanCatalog().find((plan) => plan.id === id);
+  if (!current) return res.status(404).json({ error: 'NOT_FOUND', message: 'Plan not found.' });
+  const name = req.body?.name !== undefined ? text(req.body.name, 60) : current.name;
+  if (name.length < 2) return res.status(400).json({ error: 'VALIDATION', message: 'Plan name must be at least 2 characters.' });
+  const price = Number(req.body?.price ?? current.price);
+  if (!Number.isFinite(price) || price < 1 || price > 100000) {
+    return res.status(400).json({ error: 'VALIDATION', message: 'Enter a valid plan price.' });
+  }
+  const durationDays = Number(req.body?.durationDays ?? current.durationDays);
+  if (!Number.isInteger(durationDays) || durationDays < 0 || durationDays > 3650) {
+    return res.status(400).json({ error: 'VALIDATION', message: 'Duration must be 0 (lifetime) or a whole number of days up to 3650.' });
+  }
+  const description = req.body?.description !== undefined ? text(req.body.description, 300) : current.description;
+  const settings = getSettings();
+  const update = {
+    name,
+    price: Math.round(price * 100) / 100,
+    durationDays,
+    description,
+    currency: settings.currency || current.currency || 'USD',
+  };
+  if (current.custom) update.custom = true;
+  saveSettings({ plans: { [id]: update } });
+  const plan = getPlanCatalog().find((item) => item.id === id);
+  logAction({
+    actorEmail: req.user.email,
+    action: 'PLAN_UPDATED',
+    targetEmail: null,
+    details: `${name} · ${Math.round(price * 100) / 100} ${settings.currency || 'USD'} · ${durationDays === 0 ? 'Lifetime' : `${durationDays} days`}`,
+  });
+  res.json({ plan, plans: getPlanCatalog() });
 });
 
 /* ------------------------------------------------------------------ */
@@ -1109,6 +1508,50 @@ app.post('/api/admin/users/:id/status', requireUser, requireAdmin, (req, res) =>
   res.json({ user: userToPublic(getUserRow(target.id)), autoLicense });
 });
 
+function assignUserPlan(req, res) {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || target.role !== 'user') {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Subscriber not found.' });
+  }
+  const planId = text(req.body?.plan, 60).toLowerCase();
+  const plan = getPlanCatalog().find((item) => item.id === planId);
+  if (!plan) return res.status(400).json({ error: 'VALIDATION', message: 'Select a valid plan.' });
+  const oldPlan = target.plan || null;
+  const ts = nowIso();
+  db.prepare('UPDATE users SET plan = ?, updated_at = ? WHERE id = ?').run(plan.id, ts, target.id);
+  let licenseUpdated = false;
+  const license = getLicenseForUser(target.id);
+  if (license && ['READY_TO_ACTIVATE', 'ACTIVE'].includes(license.status)) {
+    let expiresAt = license.expires_at;
+    if (license.status === 'ACTIVE') {
+      expiresAt = plan.durationDays === 0 ? null : addDaysIso(plan.durationDays, new Date(license.activated_at || ts));
+    } else {
+      expiresAt = null;
+    }
+    db.prepare('UPDATE licenses SET duration_days = ?, expires_at = ? WHERE id = ?').run(
+      plan.durationDays,
+      expiresAt,
+      license.id
+    );
+    licenseUpdated = true;
+  }
+  logAction({
+    actorEmail: req.user.email,
+    action: 'PLAN_ASSIGNED',
+    targetEmail: target.email,
+    details: `${oldPlan || 'none'} → ${plan.id} (${plan.name}) · ${plan.durationDays === 0 ? 'Lifetime' : `${plan.durationDays} days`}`,
+  });
+  res.json({
+    user: userToPublic(getUserRow(target.id)),
+    plan,
+    plans: getPlanCatalog(),
+    licenseUpdated,
+  });
+}
+
+app.post('/api/admin/users/:id/plan', requireUser, requireAdmin, assignUserPlan);
+app.put('/api/admin/users/:id/plan', requireUser, requireAdmin, assignUserPlan);
+
 app.get('/api/admin/payment-queue', requireUser, requireAdmin, (req, res) => {
   const stage1 = db
     .prepare(`SELECT * FROM users WHERE role = 'user' AND status = 'UNDER_REVIEW' ORDER BY updated_at ASC`)
@@ -1118,7 +1561,63 @@ app.get('/api/admin/payment-queue', requireUser, requireAdmin, (req, res) => {
     .prepare(`SELECT * FROM users WHERE role = 'user' AND stage2_status = 'UNDER_REVIEW' ORDER BY stage2_submitted_at ASC`)
     .all()
     .map(userToPublic);
-  res.json({ stage1, stage2 });
+  res.json({ stage1, stage2, apiSetup: getApiSetupQueueRows() });
+});
+
+/* ------------------------------------------------------------------ */
+/* Admin: API setup payment review                                     */
+/* ------------------------------------------------------------------ */
+
+app.get('/api/admin/api-setup-queue', requireUser, requireAdmin, (req, res) => {
+  res.json({ queue: getApiSetupQueueRows() });
+});
+
+app.get('/api/admin/users/:id/api-setup/proof', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || !target.api_setup_proof_file) {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'No API setup proof on file.' });
+  }
+  const filePath = path.join(config.API_SETUP_DIR, path.basename(target.api_setup_proof_file));
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'FILE_MISSING', message: 'Proof file is missing from storage.' });
+  }
+  res.setHeader('Content-Type', apiSetupProofContentType(target.api_setup_proof_file));
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.sendFile(filePath);
+});
+
+app.post('/api/admin/users/:id/api-setup/status', requireUser, requireAdmin, (req, res) => {
+  const target = getUserRow(Number(req.params.id));
+  if (!target || target.role !== 'user') {
+    return res.status(404).json({ error: 'NOT_FOUND', message: 'Subscriber not found.' });
+  }
+  const rawStatus = text(req.body?.status, 40).toUpperCase();
+  const status = rawStatus === 'PENDING' ? 'PENDING_REVIEW' : rawStatus;
+  if (!['PENDING_REVIEW', 'PAID', 'REJECTED'].includes(status)) {
+    return res.status(400).json({ error: 'VALIDATION', message: 'Status must be Paid, Pending or Rejected.' });
+  }
+  const note = text(req.body?.note, 500);
+  const ts = nowIso();
+  db.prepare(
+    `UPDATE users SET
+      api_setup_status = ?, api_setup_reviewed_at = ?, api_setup_reviewed_by = ?,
+      api_setup_note = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(status, ts, req.user.email, note || null, ts, target.id);
+  const action = {
+    PAID: 'API_SETUP_PAID',
+    PENDING_REVIEW: 'API_SETUP_PENDING',
+    REJECTED: 'API_SETUP_REJECTED',
+  }[status];
+  const settings = getSettings();
+  logAction({
+    actorEmail: req.user.email,
+    action,
+    targetEmail: target.email,
+    details: `${API_SETUP_STATUS_LABELS[status]} · ${settings.currency} ${Number(settings.apiSetup.price).toFixed(2)}${note ? ` · ${note}` : ''}`,
+  });
+  res.json({ user: userToPublic(getUserRow(target.id)) });
 });
 
 app.post('/api/admin/users/:id/stage2/gate', requireUser, requireAdmin, (req, res) => {
@@ -1613,7 +2112,7 @@ app.use((err, req, res, next) => {
     const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large.' : err.message;
     return res.status(400).json({ error: 'UPLOAD', message });
   }
-  if (err && /Receipt must be|Only \.apk/.test(err.message || '')) {
+  if (err && /Receipt must be|Proof must be|Only \.apk/.test(err.message || '')) {
     return res.status(400).json({ error: 'UPLOAD', message: err.message });
   }
   if (req.path.startsWith('/api/')) {

@@ -2447,3 +2447,115 @@ button { cursor: pointer; }
   .activation-banner { padding: 13px 14px; gap: 10px; }
   .banner-actions { align-items: flex-start; flex-direction: column; }
 }
+
+/* API Setup & MT5 connection */
+.api-setup-card,
+.mt5-card {
+  margin-bottom: 20px;
+}
+.license-pass-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #047857;
+}
+.api-setup-message {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #475569;
+}
+.api-setup-amount-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin: 12px 0;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.api-setup-amount-row .label { margin-bottom: 2px; }
+.api-setup-amount {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #0f172a;
+  font-family: var(--mono);
+}
+.api-setup-method {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 8px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.api-setup-method .wallet-meta { flex: 1; min-width: 0; }
+.api-setup-method .wallet-network {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #64748b;
+  margin-bottom: 4px;
+}
+.api-setup-method .wallet-address {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: #0f172a;
+  overflow-wrap: anywhere;
+}
+.api-setup-method .icon-btn {
+  flex: none;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  color: #334155;
+}
+.api-setup-extra {
+  padding: 12px 14px;
+  margin-top: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.api-setup-extra p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #475569;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.api-setup-contact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0 4px;
+  padding: 12px 14px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  font-size: 12px;
+  color: #475569;
+}
+.mt5-result {
+  margin-bottom: 14px;
+  line-height: 1.55;
+}
+.activation-experience .password-toggle { color: #64748b; }
+.activation-experience .password-toggle:hover { color: #0f172a; }

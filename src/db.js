@@ -42,6 +42,17 @@ db.exec(`
     stage2_cleared_at TEXT,
     stage2_amount INTEGER,
     stage2_currency TEXT,
+    api_setup_status TEXT NOT NULL DEFAULT 'NOT_SUBMITTED',
+    api_setup_ref TEXT,
+    api_setup_method TEXT,
+    api_setup_proof_file TEXT,
+    api_setup_proof_name TEXT,
+    api_setup_submitted_at TEXT,
+    api_setup_reviewed_at TEXT,
+    api_setup_reviewed_by TEXT,
+    api_setup_note TEXT,
+    api_setup_amount INTEGER,
+    api_setup_currency TEXT,
     custom_status_id INTEGER,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -130,12 +141,24 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS mt5_connection_attempts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    broker TEXT NOT NULL,
+    server TEXT NOT NULL,
+    login TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_licenses_user ON licenses(user_id);
   CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
   CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS idx_logs_created ON action_logs(created_at);
   CREATE INDEX IF NOT EXISTS idx_downloads_user ON downloads(user_id);
   CREATE INDEX IF NOT EXISTS idx_reset_requests_status ON device_reset_requests(status);
+  CREATE INDEX IF NOT EXISTS idx_mt5_attempts_user ON mt5_connection_attempts(user_id);
 `);
 
 function ensureColumns(table, columns) {
@@ -162,6 +185,17 @@ ensureColumns('users', {
   stage2_cleared_at: 'TEXT',
   stage2_amount: 'INTEGER',
   stage2_currency: 'TEXT',
+  api_setup_status: "TEXT NOT NULL DEFAULT 'NOT_SUBMITTED'",
+  api_setup_ref: 'TEXT',
+  api_setup_method: 'TEXT',
+  api_setup_proof_file: 'TEXT',
+  api_setup_proof_name: 'TEXT',
+  api_setup_submitted_at: 'TEXT',
+  api_setup_reviewed_at: 'TEXT',
+  api_setup_reviewed_by: 'TEXT',
+  api_setup_note: 'TEXT',
+  api_setup_amount: 'INTEGER',
+  api_setup_currency: 'TEXT',
   custom_status_id: 'INTEGER',
 });
 
@@ -173,6 +207,13 @@ function addDaysIso(days, from = new Date()) {
   if (!days || Number(days) <= 0) return null;
   return new Date(from.getTime() + Number(days) * 86400000).toISOString();
 }
+
+const API_SETUP_STATUS_LABELS = {
+  NOT_SUBMITTED: 'Not submitted',
+  PENDING_REVIEW: 'Pending Review',
+  PAID: 'Paid',
+  REJECTED: 'Rejected',
+};
 
 const STOCK_STATUSES = [
   { key: 'PENDING_PAYMENT', label: 'Pending payment', tone: 'amber', stock: true },
@@ -203,6 +244,13 @@ const DEFAULT_SETTINGS = {
     price: 49,
     description: 'Required to finish setup after the entry license.',
   },
+  apiSetup: {
+    title: 'API Setup',
+    price: 200,
+    message: 'An API setup fee is required before connecting your MT5 account to your broker.',
+    extraOptions: '',
+  },
+  supportEmail: config.SUPPORT_EMAIL,
   wallets: {
     trc20: config.PAYMENT_METHODS.usdt_trc20.address,
     erc20: config.PAYMENT_METHODS.usdt_erc20.address,
@@ -251,14 +299,33 @@ function saveSettings(next) {
 
 function getPlanCatalog() {
   const settings = getSettings();
-  return Object.values(config.PLANS).map((plan) => {
+  const builtIns = Object.values(config.PLANS).map((plan) => {
     const override = settings.plans[plan.id] || {};
     return {
       ...plan,
+      id: plan.id,
+      name: override.name || plan.name,
+      tagline: override.tagline || plan.tagline,
       price: Number(override.price ?? plan.price),
+      durationDays: override.durationDays !== undefined ? Number(override.durationDays) : plan.durationDays,
       description: override.description || plan.tagline,
+      currency: override.currency || plan.currency || settings.currency || 'USD',
+      custom: false,
     };
   });
+  const customPlans = Object.entries(settings.plans || {})
+    .filter(([id, value]) => !config.PLANS[id] && value && typeof value === 'object' && value.custom)
+    .map(([id, plan]) => ({
+      id,
+      name: plan.name || 'Custom plan',
+      tagline: plan.description || '',
+      price: Number(plan.price || 0),
+      durationDays: plan.durationDays === undefined ? 30 : Number(plan.durationDays),
+      description: plan.description || '',
+      currency: plan.currency || settings.currency || 'USD',
+      custom: true,
+    }));
+  return [...builtIns, ...customPlans];
 }
 
 function getPaymentMethods() {
@@ -284,6 +351,29 @@ function getPaymentMethods() {
     };
   }
   return methods;
+}
+
+function getApiSetupConfig() {
+  const settings = getSettings();
+  const methods = getPaymentMethods();
+  const trc20 = methods.usdt_trc20;
+  const primaryMethod = {
+    ...trc20,
+    label: 'USDT (TRC20)',
+  };
+  const additionalMethods = Object.values(methods)
+    .filter((method) => method.id !== 'usdt_trc20')
+    .filter((method) => method.address && !String(method.address).startsWith('SET_'));
+  return {
+    title: settings.apiSetup.title || 'API Setup',
+    price: Number(settings.apiSetup.price ?? 200),
+    currency: settings.currency || 'USD',
+    message: settings.apiSetup.message || 'An API setup fee is required before connecting your MT5 account to your broker.',
+    extraOptions: settings.apiSetup.extraOptions || '',
+    primaryMethod,
+    additionalMethods,
+    supportEmail: settings.supportEmail || config.SUPPORT_EMAIL,
+  };
 }
 
 function getCustomStatuses() {
@@ -422,6 +512,14 @@ function userToPublic(row) {
   const customStatus = getCustomStatus(row.custom_status_id);
   const stage2Cleared = row.stage2_status === 'CLEARED';
   const currentStage = row.status !== 'ACTIVE_UNLOCKED' ? 'stage1' : stage2Cleared ? 'complete' : 'stage2';
+  const apiSetupStatus = row.api_setup_status || 'NOT_SUBMITTED';
+  const licensePassed = Boolean(
+    row.role !== 'admin' &&
+    row.status === 'ACTIVE_UNLOCKED' &&
+    licenseRow &&
+    licenseRow.status === 'ACTIVE' &&
+    (!licenseRow.expires_at || new Date(licenseRow.expires_at).getTime() >= Date.now())
+  );
   return {
     id: row.id,
     email: row.email,
@@ -452,6 +550,21 @@ function userToPublic(row) {
     },
     currentStage,
     stage2Cleared,
+    licensePassed,
+    apiSetup: {
+      status: apiSetupStatus,
+      statusLabel: API_SETUP_STATUS_LABELS[apiSetupStatus] || apiSetupStatus,
+      paid: apiSetupStatus === 'PAID',
+      ref: row.api_setup_ref || null,
+      method: row.api_setup_method || null,
+      proofName: row.api_setup_proof_name || null,
+      hasProof: Boolean(row.api_setup_proof_file),
+      amount: row.api_setup_amount,
+      currency: row.api_setup_currency,
+      submittedAt: row.api_setup_submitted_at || null,
+      reviewedAt: row.api_setup_reviewed_at || null,
+      note: row.api_setup_note || null,
+    },
     displayStatus: customStatus
       ? { id: customStatus.id, label: customStatus.label, tone: customStatus.tone, custom: true }
       : null,
@@ -537,6 +650,8 @@ module.exports = {
   saveSettings,
   getPlanCatalog,
   getPaymentMethods,
+  getApiSetupConfig,
+  API_SETUP_STATUS_LABELS,
   getStockStatuses: () => STOCK_STATUSES,
   getCustomStatuses,
   getCustomStatus,

@@ -31,6 +31,35 @@ const USER_EMAIL = process.env.SMOKE_USER_EMAIL || `trader-${Date.now()}@example
 const USER_PASSWORD = process.env.SMOKE_USER_PASSWORD || `Trader-${crypto.randomBytes(8).toString('base64url')}`;
 let passed = 0;
 let server;
+let serverEnv = null;
+const MT5_SECURITY_MESSAGE =
+  'Security setup required: Your account has not yet been updated with the required security package. Please contact the administrator to complete the security-fee payment.';
+
+function bootServer() {
+  server = spawn(process.execPath, ['server.js'], {
+    cwd: ROOT,
+    env: serverEnv,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverLog = '';
+  server.stdout.on('data', (chunk) => {
+    serverLog += chunk.toString();
+  });
+  server.stderr.on('data', (chunk) => {
+    serverLog += chunk.toString();
+  });
+  server.on('exit', (code) => {
+    if (code !== 0 && code !== null) console.error(`[server exited ${code}]\n${serverLog}`);
+  });
+}
+
+async function restartServer() {
+  if (EXTERNAL) return;
+  server.kill('SIGTERM');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  bootServer();
+  await waitForServer();
+}
 
 function check(label, condition, extra) {
   if (!condition) {
@@ -94,33 +123,18 @@ async function main() {
   const testApkPath = path.join(TMP, 'AUTO-PIPS-AI-BOT-v9.9.9.apk');
   fs.writeFileSync(testApkPath, Buffer.concat([Buffer.from('PK\u0003\u0004'), Buffer.alloc(4096, 0x41)]));
 
-  if (!EXTERNAL) {
-    server = spawn(process.execPath, ['server.js'], {
-      cwd: ROOT,
-      env: {
-        ...process.env,
-        PORT: String(PORT),
-        HOST: '127.0.0.1',
-        NODE_ENV: 'test',
-        DATA_DIR,
-        STORAGE_DIR: process.env.SMOKE_STORAGE_DIR || path.join(TMP, 'storage'),
-        APP_SECRET,
-        ADMIN_EMAIL,
-        ADMIN_PASSWORD,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let serverLog = '';
-    server.stdout.on('data', (chunk) => {
-      serverLog += chunk.toString();
-    });
-    server.stderr.on('data', (chunk) => {
-      serverLog += chunk.toString();
-    });
-    server.on('exit', (code) => {
-      if (code !== 0 && code !== null) console.error(`[server exited ${code}]\n${serverLog}`);
-    });
-  }
+  serverEnv = {
+    ...process.env,
+    PORT: String(PORT),
+    HOST: '127.0.0.1',
+    NODE_ENV: 'test',
+    DATA_DIR,
+    STORAGE_DIR: process.env.SMOKE_STORAGE_DIR || path.join(TMP, 'storage'),
+    APP_SECRET,
+    ADMIN_EMAIL,
+    ADMIN_PASSWORD,
+  };
+  if (!EXTERNAL) bootServer();
 
   try {
     await waitForServer();
@@ -406,6 +420,434 @@ async function main() {
     });
     check('renewed license verifies for the Android app', verifyRenewed.data.valid === true);
 
+    /* ---------------- API setup fee access gate ---------------- */
+    const gateEmail = `gate-${Date.now()}@example.com`;
+    const gatePassword = `Gate-${crypto.randomBytes(8).toString('base64url')}`;
+    const gateUser = makeClient();
+    const gateRegistered = await gateUser.request('/api/auth/register', {
+      method: 'POST',
+      body: { email: gateEmail, password: gatePassword },
+    });
+    check('gate test subscriber registers', gateRegistered.status === 201);
+    const gateProbe = new FormData();
+    gateProbe.append('proof', new Blob([receiptPng], { type: 'image/png' }), 'proof.png');
+    const gateProofBlocked = await gateUser.request('/api/api-setup/proof', { method: 'POST', body: gateProbe });
+    check('unpaid subscriber cannot submit API setup proof', gateProofBlocked.status === 403);
+    const gateMt5Blocked = await gateUser.request('/api/mt5/connect', {
+      method: 'POST',
+      body: { broker: 'X', server: 'Y', login: '1', password: 'secret' },
+    });
+    check('unpaid subscriber cannot call MT5 connect', gateMt5Blocked.status === 403);
+    const gateMeBefore = await gateUser.request('/api/me');
+    check('unverified subscriber has no passed license flag', gateMeBefore.data.user.licensePassed === false);
+
+    const gateFound = (await admin.request(`/api/admin/users?q=${encodeURIComponent(gateEmail)}`)).data.users[0];
+    const gateUnlocked = await admin.request(`/api/admin/users/${gateFound.id}/status`, {
+      method: 'POST',
+      body: { status: 'ACTIVE_UNLOCKED' },
+    });
+    check('gate subscriber is unlocked with an unactivated license', gateUnlocked.status === 200 && Boolean(gateUnlocked.data.autoLicense));
+    const gateUnactivatedProof = new FormData();
+    gateUnactivatedProof.append('proof', new Blob([receiptPng], { type: 'image/png' }), 'proof.png');
+    const gateSetupBeforeActivate = await gateUser.request('/api/api-setup/proof', {
+      method: 'POST',
+      body: gateUnactivatedProof,
+    });
+    check('unactivated license is rejected by API setup endpoint', gateSetupBeforeActivate.status === 403 && gateSetupBeforeActivate.data.error === 'LICENSE_REQUIRED');
+    const gateMt5BeforeActivate = await gateUser.request('/api/mt5/connect', {
+      method: 'POST',
+      body: { broker: 'X', server: 'Y', login: '1', password: 'secret' },
+    });
+    check('unactivated license is rejected by MT5 endpoint', gateMt5BeforeActivate.status === 403 && gateMt5BeforeActivate.data.error === 'LICENSE_REQUIRED');
+
+    /* ---------------- API setup screen configuration ---------------- */
+    const trc20Wallet = 'TSmokeTrc20WalletAddress1234567890';
+    const apiSetupSettings = await admin.request('/api/admin/settings', {
+      method: 'PUT',
+      body: {
+        wallets: { trc20: trc20Wallet, erc20: '', bank: '' },
+        apiSetup: {
+          title: 'API Setup',
+          price: 200,
+          message: 'An API setup fee is required before connecting your MT5 account to your broker.',
+          extraOptions: 'Bank transfer: Acme Bank / account 12345',
+        },
+        supportEmail: 'support-smoke@example.com',
+      },
+    });
+    check('admin configures API setup fee, wallet and contact', apiSetupSettings.status === 200);
+    const meSetup = await user2.request('/api/me');
+    const apiSetupCfg = meSetup.data.config.apiSetup;
+    check('API setup config exposes 200 USD default', apiSetupCfg.price === 200 && apiSetupCfg.currency === 'USD');
+    check('API setup config exposes configured USDT TRC20 wallet', apiSetupCfg.primaryMethod.address === trc20Wallet && /USDT/.test(apiSetupCfg.primaryMethod.label) && /TRC20/.test(apiSetupCfg.primaryMethod.label));
+    check('API setup config exposes extra payment options', apiSetupCfg.extraOptions.includes('Bank transfer: Acme Bank'));
+    check('API setup config exposes Contact Admin email', apiSetupCfg.supportEmail === 'support-smoke@example.com');
+    check('subscriber with verified active license sees passed state', meSetup.data.user.licensePassed === true);
+    check('subscriber API setup starts not submitted', meSetup.data.user.apiSetup.status === 'NOT_SUBMITTED');
+
+    const indexHtml = (await publicClient.request('/', { raw: true })).buffer.toString('utf8');
+    const appJs = (await publicClient.request('/js/app.js', { raw: true })).buffer.toString('utf8');
+    const adminHtml = (await publicClient.request('/admin', { raw: true })).buffer.toString('utf8');
+    check(
+      'portal markup has API setup and MT5 containers',
+      indexHtml.includes('id="apiSetupSection"') && indexHtml.includes('id="mt5Section"')
+    );
+    check(
+      'setup screen UI includes title, required message, wallet copy and Contact Admin',
+      appJs.includes('API Setup') &&
+        appJs.includes('An API setup fee is required before connecting your MT5 account to your broker.') &&
+        appJs.includes('USDT (TRC20)') &&
+        appJs.includes('data-copy=') &&
+        appJs.includes('Copy USDT TRC20 wallet address') &&
+        appJs.includes('Contact Admin') &&
+        appJs.includes('Additional payment options') &&
+        appJs.includes('✅ Passed')
+    );
+    check(
+      'MT5 UI includes masked password toggle, Connecting state and exact simulated message',
+      appJs.includes('data-toggle-mt5-password') &&
+        appJs.includes("type=\"password\"") &&
+        appJs.includes('Connecting…') &&
+        appJs.includes(MT5_SECURITY_MESSAGE)
+    );
+    check(
+      'admin console includes API setup queue and plans manager',
+      adminHtml.includes('apiSetupQueueRows') &&
+        adminHtml.includes('tab-plans') &&
+        adminHtml.includes('planCreateForm') &&
+        adminHtml.includes('planManagerList')
+    );
+
+    /* ---------------- API setup proof upload ---------------- */
+    const badProof = new FormData();
+    badProof.append('proof', new Blob([Buffer.from('not a proof')], { type: 'text/plain' }), 'proof.txt');
+    const badProofRes = await user2.request('/api/api-setup/proof', { method: 'POST', body: badProof });
+    check('proof upload rejects unsupported file type', badProofRes.status === 400);
+
+    const fakeImage = new FormData();
+    fakeImage.append('proof', new Blob([Buffer.from('not a real png')], { type: 'image/png' }), 'fake.png');
+    const fakeImageRes = await user2.request('/api/api-setup/proof', { method: 'POST', body: fakeImage });
+    check('proof upload rejects spoofed file signature', fakeImageRes.status === 400);
+
+    const oversizeBytes = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(6 * 1024 * 1024 + 64, 0x41),
+    ]);
+    const oversizeProof = new FormData();
+    oversizeProof.append('proof', new Blob([oversizeBytes], { type: 'image/png' }), 'huge.png');
+    const oversizeRes = await user2.request('/api/api-setup/proof', { method: 'POST', body: oversizeProof });
+    check('proof upload rejects oversized file', oversizeRes.status === 400);
+
+    const imageProof = new FormData();
+    imageProof.append('proof', new Blob([receiptPng], { type: 'image/png' }), 'setup-proof.png');
+    const imageSubmitted = await user2.request('/api/api-setup/proof', { method: 'POST', body: imageProof });
+    check(
+      'image payment proof submits without transaction reference',
+      imageSubmitted.status === 200 && imageSubmitted.data.user.apiSetup.status === 'PENDING_REVIEW'
+    );
+    check(
+      'proof submission reports Pending Review without automatic confirmation',
+      /Pending Review/.test(imageSubmitted.data.message || '') && !/confirm|automatic/i.test(imageSubmitted.data.message || '')
+    );
+    const ownImageProof = await user2.request('/api/api-setup/proof', { raw: true });
+    check(
+      'owner can view private image proof',
+      ownImageProof.status === 200 &&
+        (ownImageProof.headers.get('content-type') || '').includes('image/png') &&
+        ownImageProof.buffer.equals(receiptPng)
+    );
+
+    const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n');
+    const pdfProof = new FormData();
+    pdfProof.append('proof', new Blob([pdfBytes], { type: 'application/pdf' }), 'setup-proof.pdf');
+    pdfProof.append('tx_ref', 'TRX-API-SETUP-PDF-001');
+    const pdfSubmitted = await user2.request('/api/api-setup/proof', { method: 'POST', body: pdfProof });
+    check(
+      'PDF payment proof submits and stores optional reference',
+      pdfSubmitted.status === 200 &&
+        pdfSubmitted.data.user.apiSetup.status === 'PENDING_REVIEW' &&
+        pdfSubmitted.data.user.apiSetup.ref === 'TRX-API-SETUP-PDF-001' &&
+        pdfSubmitted.data.user.apiSetup.proofName === 'setup-proof.pdf'
+    );
+    const ownPdfProof = await user2.request('/api/api-setup/proof', { raw: true });
+    check(
+      'owner can view private PDF proof',
+      ownPdfProof.status === 200 &&
+        (ownPdfProof.headers.get('content-type') || '').includes('application/pdf') &&
+        ownPdfProof.buffer.subarray(0, 5).toString('ascii') === '%PDF-'
+    );
+
+    /* ---------------- non-admin denied on new admin endpoints ---------------- */
+    const nonAdminQueue = await user2.request('/api/admin/api-setup-queue');
+    check('non-admin cannot read API setup queue', nonAdminQueue.status === 403);
+    const nonAdminProof = await user2.request(`/api/admin/users/${found.id}/api-setup/proof`);
+    check('non-admin cannot open admin proof route', nonAdminProof.status === 403);
+    const nonAdminMark = await user2.request(`/api/admin/users/${found.id}/api-setup/status`, {
+      method: 'POST',
+      body: { status: 'PAID' },
+    });
+    check('non-admin cannot change API setup status', nonAdminMark.status === 403);
+    const nonAdminPlanCreate = await user2.request('/api/admin/plans', {
+      method: 'POST',
+      body: { name: 'Hack plan', price: 1, durationDays: 1, description: 'x' },
+    });
+    check('non-admin cannot create plans', nonAdminPlanCreate.status === 403);
+    const nonAdminPlanAssign = await user2.request(`/api/admin/users/${found.id}/plan`, {
+      method: 'POST',
+      body: { plan: 'basic' },
+    });
+    check('non-admin cannot assign plans', nonAdminPlanAssign.status === 403);
+
+    const apiQueue = await admin.request('/api/admin/api-setup-queue');
+    check(
+      'admin queue contains the API setup proof',
+      apiQueue.status === 200 && apiQueue.data.queue.some((entry) => entry.id === found.id && entry.apiSetup.status === 'PENDING_REVIEW')
+    );
+    const adminProof = await admin.request(`/api/admin/users/${found.id}/api-setup/proof`, { raw: true });
+    check(
+      'admin can view the private PDF proof',
+      adminProof.status === 200 &&
+        (adminProof.headers.get('content-type') || '').includes('application/pdf') &&
+        adminProof.buffer.subarray(0, 5).toString('ascii') === '%PDF-'
+    );
+
+    /* ---------------- API setup review decisions gate MT5 ---------------- */
+    const trialMt5Body = { broker: 'Exness', server: 'Exness-Demo', login: '100200300', password: 'Gate-Secret-123' };
+    const pendingDecision = await admin.request(`/api/admin/users/${found.id}/api-setup/status`, {
+      method: 'POST',
+      body: { status: 'PENDING', note: 'Waiting for wallet confirmation' },
+    });
+    check('admin can mark API setup Pending', pendingDecision.status === 200 && pendingDecision.data.user.apiSetup.status === 'PENDING_REVIEW');
+    const mt5WhilePending = await user2.request('/api/mt5/connect', { method: 'POST', body: trialMt5Body });
+    check('MT5 endpoint stays locked while setup is Pending', mt5WhilePending.status === 403 && mt5WhilePending.data.error === 'API_SETUP_REQUIRED');
+    const rejectedDecision = await admin.request(`/api/admin/users/${found.id}/api-setup/status`, {
+      method: 'POST',
+      body: { status: 'REJECTED', note: 'Reference did not match' },
+    });
+    check('admin can mark API setup Rejected with note', rejectedDecision.status === 200 && rejectedDecision.data.user.apiSetup.status === 'REJECTED' && rejectedDecision.data.user.apiSetup.note === 'Reference did not match');
+    const mt5WhileRejected = await user2.request('/api/mt5/connect', { method: 'POST', body: trialMt5Body });
+    check('MT5 endpoint stays locked while setup is Rejected', mt5WhileRejected.status === 403 && mt5WhileRejected.data.error === 'API_SETUP_REQUIRED');
+    const paidDecision = await admin.request(`/api/admin/users/${found.id}/api-setup/status`, {
+      method: 'POST',
+      body: { status: 'PAID', note: 'Verified demo payment' },
+    });
+    check('admin can mark API setup Paid', paidDecision.status === 200 && paidDecision.data.user.apiSetup.status === 'PAID');
+    const mePaid = await user2.request('/api/me');
+    check('subscriber refresh sees API setup Paid', mePaid.data.user.apiSetup.status === 'PAID' && mePaid.data.user.apiSetup.paid === true);
+    const resubmitPaid = new FormData();
+    resubmitPaid.append('proof', new Blob([receiptPng], { type: 'image/png' }), 'again.png');
+    const paidProofResubmit = await user2.request('/api/api-setup/proof', { method: 'POST', body: resubmitPaid });
+    check('proof re-upload is blocked once setup is Paid', paidProofResubmit.status === 409);
+
+    /* ---------------- MT5 mock connection ---------------- */
+    const mt5Empty = await user2.request('/api/mt5/connect', { method: 'POST', body: {} });
+    check(
+      'MT5 endpoint validates required fields inline',
+      mt5Empty.status === 400 &&
+        mt5Empty.data.fields &&
+        mt5Empty.data.fields.broker &&
+        mt5Empty.data.fields.server &&
+        mt5Empty.data.fields.login &&
+        mt5Empty.data.fields.password
+    );
+    const mt5Password = `SuperSecret-MT5-${crypto.randomBytes(6).toString('hex')}`;
+    const mt5Result = await user2.request('/api/mt5/connect', {
+      method: 'POST',
+      body: {
+        broker: 'Exness Smoke',
+        server: 'Exness-Server-Smoke',
+        login: '12345678',
+        password: mt5Password,
+      },
+    });
+    check(
+      'valid MT5 submission returns controlled failed connection result',
+      mt5Result.status === 200 &&
+        mt5Result.data.connected === false &&
+        mt5Result.data.status === 'SECURITY_SETUP_REQUIRED'
+    );
+    check('MT5 result message is exact', mt5Result.data.message === MT5_SECURITY_MESSAGE);
+    check('MT5 response does not expose password', !JSON.stringify(mt5Result.data).includes(mt5Password));
+    const logsAfterMt5 = await admin.request('/api/admin/logs?limit=500');
+    check('MT5 password is not written to action logs', !JSON.stringify(logsAfterMt5.data).includes(mt5Password));
+
+    const directDbCheck = new DatabaseSync(path.join(DATA_DIR, 'portal.db'));
+    const attemptRow = directDbCheck
+      .prepare('SELECT * FROM mt5_connection_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 1')
+      .get(found.id);
+    check(
+      'MT5 attempt metadata is persisted without password',
+      Boolean(attemptRow) &&
+        attemptRow.broker === 'Exness Smoke' &&
+        attemptRow.server === 'Exness-Server-Smoke' &&
+        attemptRow.login === '12345678' &&
+        attemptRow.reason === 'SECURITY_SETUP_REQUIRED' &&
+        !JSON.stringify(attemptRow).includes(mt5Password)
+    );
+    const attemptColumns = directDbCheck.prepare('PRAGMA table_info(mt5_connection_attempts)').all().map((col) => col.name);
+    check('MT5 attempts table has no password column', !attemptColumns.some((name) => /pass/i.test(name)));
+    const leakedRows = directDbCheck
+      .prepare('SELECT COUNT(*) AS n FROM action_logs WHERE details LIKE ? OR actor_email LIKE ? OR target_email LIKE ?')
+      .get(`%${mt5Password}%`, `%${mt5Password}%`, `%${mt5Password}%`);
+    directDbCheck.close();
+    check('MT5 password never appears in action log rows', leakedRows.n === 0);
+
+    /* ---------------- admin plans manager ---------------- */
+    const createdPlan = await admin.request('/api/admin/plans', {
+      method: 'POST',
+      body: { name: 'VIP Smoke Plan', price: 249.5, durationDays: 45, description: 'Custom smoke plan' },
+    });
+    check(
+      'admin creates a persisted custom plan',
+      createdPlan.status === 201 &&
+        createdPlan.data.plan.custom === true &&
+        createdPlan.data.plan.name === 'VIP Smoke Plan' &&
+        createdPlan.data.plan.price === 249.5 &&
+        createdPlan.data.plan.durationDays === 45
+    );
+    const customPlanId = createdPlan.data.plan.id;
+    const editedPlan = await admin.request(`/api/admin/plans/${encodeURIComponent(customPlanId)}`, {
+      method: 'PUT',
+      body: { name: 'VIP Smoke Elite', price: 299, durationDays: 60, description: 'Edited smoke plan' },
+    });
+    check(
+      'admin edits custom plan details',
+      editedPlan.status === 200 &&
+        editedPlan.data.plan.name === 'VIP Smoke Elite' &&
+        editedPlan.data.plan.price === 299 &&
+        editedPlan.data.plan.durationDays === 60 &&
+        editedPlan.data.plan.description === 'Edited smoke plan'
+    );
+    const assignedPlan = await admin.request(`/api/admin/users/${found.id}/plan`, {
+      method: 'POST',
+      body: { plan: customPlanId },
+    });
+    check(
+      'admin assigns custom plan to a client',
+      assignedPlan.status === 200 &&
+        assignedPlan.data.user.plan === customPlanId &&
+        assignedPlan.data.user.planName === 'VIP Smoke Elite' &&
+        assignedPlan.data.licenseUpdated === true
+    );
+    const mePlan = await user2.request('/api/me');
+    const planFromConfig = mePlan.data.config.plans.find((plan) => plan.id === customPlanId);
+    check(
+      'client refresh sees assigned custom plan',
+      mePlan.data.user.plan === customPlanId &&
+        mePlan.data.user.planName === 'VIP Smoke Elite' &&
+        mePlan.data.user.planPrice === 299 &&
+        planFromConfig &&
+        planFromConfig.name === 'VIP Smoke Elite' &&
+        planFromConfig.durationDays === 60
+    );
+    check('assigned plan duration updates active license', mePlan.data.user.license.durationDays === 60);
+    const adminPlans = await admin.request('/api/admin/plans');
+    check('admin plan catalog includes persisted custom plan', adminPlans.data.plans.some((plan) => plan.id === customPlanId && plan.name === 'VIP Smoke Elite'));
+
+    /* ---------------- lock/unlock survives restart ---------------- */
+    const lockUser = await admin.request(`/api/admin/users/${found.id}/status`, {
+      method: 'POST',
+      body: { status: 'LOCKED_SUSPENDED', note: 'Smoke lock before restart' },
+    });
+    check('admin locks client account before restart', lockUser.status === 200 && lockUser.data.user.status === 'LOCKED_SUSPENDED');
+    const lockedCookie = await user2.request('/api/me');
+    check('locked client session is invalidated', lockedCookie.status === 401);
+    const lockedLogin = await user2.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: USER_EMAIL, password: USER_PASSWORD },
+    });
+    check(
+      'locked client sees locked status after sign in',
+      lockedLogin.status === 200 && lockedLogin.data.user.status === 'LOCKED_SUSPENDED'
+    );
+    const lockedMt5 = await user2.request('/api/mt5/connect', {
+      method: 'POST',
+      body: { broker: 'Exness Smoke', server: 'Exness-Server-Smoke', login: '12345678', password: 'Locked-Secret-123' },
+    });
+    check('locked client is blocked from MT5 workflow server-side', lockedMt5.status === 403);
+    const lockedProof = new FormData();
+    lockedProof.append('proof', new Blob([receiptPng], { type: 'image/png' }), 'locked.png');
+    const lockedProofRes = await user2.request('/api/api-setup/proof', { method: 'POST', body: lockedProof });
+    check('locked client is blocked from API setup workflow server-side', lockedProofRes.status === 403);
+    const lockedActivate = await user2.request('/api/license/activate', { method: 'POST', body: {} });
+    check('locked client is blocked from license activation server-side', lockedActivate.status === 403);
+    const lockedApkDownload = await user2.request('/api/v1/apk/download');
+    check('locked client is blocked from APK download server-side', lockedApkDownload.status === 403);
+
+    await restartServer();
+    check('server restarts with the same data and storage', true);
+    const adminAfter = makeClient();
+    const adminAfterLogin = await adminAfter.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
+    });
+    check('admin signs in after restart', adminAfterLogin.status === 200);
+    const lockedAfterRestart = await user2.request('/api/me');
+    check(
+      'lock survives restart on the live account',
+      lockedAfterRestart.status === 200 && lockedAfterRestart.data.user.status === 'LOCKED_SUSPENDED'
+    );
+    const userAfter = makeClient();
+    const userAfterLogin = await userAfter.request('/api/auth/login', {
+      method: 'POST',
+      body: { email: USER_EMAIL, password: USER_PASSWORD },
+    });
+    check(
+      'locked status, plan, paid setup and proof survive restart',
+      userAfterLogin.status === 200 &&
+        userAfterLogin.data.user.status === 'LOCKED_SUSPENDED' &&
+        userAfterLogin.data.user.plan === customPlanId &&
+        userAfterLogin.data.user.planName === 'VIP Smoke Elite' &&
+        userAfterLogin.data.user.apiSetup.status === 'PAID' &&
+        userAfterLogin.data.user.apiSetup.hasProof === true
+    );
+    const adminProofAfter = await adminAfter.request(`/api/admin/users/${found.id}/api-setup/proof`, { raw: true });
+    check('API setup proof file survives restart', adminProofAfter.status === 200 && adminProofAfter.buffer.subarray(0, 5).toString('ascii') === '%PDF-');
+    const reloadedPlans = await adminAfter.request('/api/admin/plans');
+    check('custom plan and its edits survive restart', reloadedPlans.data.plans.some((plan) => plan.id === customPlanId && plan.name === 'VIP Smoke Elite' && plan.durationDays === 60));
+
+    const unlockAfter = await adminAfter.request(`/api/admin/users/${found.id}/status`, {
+      method: 'POST',
+      body: { status: 'ACTIVE_UNLOCKED', note: 'Smoke unlock after restart' },
+    });
+    check('admin unlocks client after restart', unlockAfter.status === 200 && unlockAfter.data.user.status === 'ACTIVE_UNLOCKED');
+    const meUnlocked = await userAfter.request('/api/me');
+    check(
+      'unlock restores access without deleting plan, proof, payment or license data',
+      meUnlocked.status === 200 &&
+        meUnlocked.data.user.status === 'ACTIVE_UNLOCKED' &&
+        meUnlocked.data.user.plan === customPlanId &&
+        meUnlocked.data.user.planName === 'VIP Smoke Elite' &&
+        meUnlocked.data.user.apiSetup.status === 'PAID' &&
+        meUnlocked.data.user.apiSetup.hasProof === true &&
+        meUnlocked.data.user.license &&
+        meUnlocked.data.user.license.status === 'ACTIVE'
+    );
+    check('unlocked client regains passed license state', meUnlocked.data.user.licensePassed === true);
+    const mt5AfterUnlock = await userAfter.request('/api/mt5/connect', {
+      method: 'POST',
+      body: { broker: 'Exness Smoke', server: 'Exness-Server-Smoke', login: '12345678', password: 'After-Unlock-Secret-456' },
+    });
+    check(
+      'unlocked client can reach MT5 flow and gets the simulated security message',
+      mt5AfterUnlock.status === 200 && mt5AfterUnlock.data.message === MT5_SECURITY_MESSAGE
+    );
+
+    const logs = await adminAfter.request('/api/admin/logs?limit=500');
+    const actions = new Set(logs.data.logs.map((log) => log.action));
+    for (const action of [
+      'API_SETUP_PROOF_SUBMITTED',
+      'API_SETUP_PENDING',
+      'API_SETUP_REJECTED',
+      'API_SETUP_PAID',
+      'MT5_CONNECTION_ATTEMPT',
+      'PLAN_CREATED',
+      'PLAN_UPDATED',
+      'PLAN_ASSIGNED',
+    ]) {
+      check(`audit log records ${action}`, actions.has(action));
+    }
+
     if (process.env.SMOKE_STATE_FILE) {
       fs.writeFileSync(
         process.env.SMOKE_STATE_FILE,
@@ -419,8 +861,6 @@ async function main() {
       );
     }
 
-    const logs = await admin.request('/api/admin/logs?limit=500');
-    const actions = new Set(logs.data.logs.map((log) => log.action));
     for (const action of [
       'ACCOUNT_CREATED',
       'PAYMENT_PROOF_SUBMITTED',
