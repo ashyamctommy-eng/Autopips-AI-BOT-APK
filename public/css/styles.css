@@ -2557,5 +2557,37 @@ button { cursor: pointer; }
   margin-bottom: 14px;
   line-height: 1.55;
 }
+.mt5-result > span {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mt5-status-code {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #b91c1c;
+}
+.mt5-progress {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+.mt5-progress .setup-bar span {
+  background: linear-gradient(90deg, #2563eb, #f59e0b);
+  transition: width 0.09s linear;
+}
+.mt5-progress.done .setup-bar span {
+  background: linear-gradient(90deg, #f59e0b, #dc2626);
+}
+.mt5-progress.done .setup-progress-top b {
+  color: #b45309;
+}
+.mt5-progress [disabled] {
+  opacity: 0.7;
+}
 .activation-experience .password-toggle { color: #64748b; }
 .activation-experience .password-toggle:hover { color: #0f172a; }

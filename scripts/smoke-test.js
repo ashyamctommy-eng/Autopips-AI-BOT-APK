@@ -33,7 +33,7 @@ let passed = 0;
 let server;
 let serverEnv = null;
 const MT5_SECURITY_MESSAGE =
-  'Security setup required: Your account has not yet been updated with the required security package. Please contact the administrator to complete the security-fee payment.';
+  'Connection could not be completed at 90%. A security update is required for this account. Your account has not yet been updated with the required security package. Please contact the admin to complete the security fee and update your account, then retry.';
 
 function bootServer() {
   server = spawn(process.execPath, ['server.js'], {
@@ -184,6 +184,7 @@ async function main() {
       body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     });
     check('admin signs in', adminLogin.status === 200 && adminLogin.data.user.role === 'admin');
+    const adminId = adminLogin.data.user.id;
 
     const forbidden = await user.request('/api/admin/stats');
     check('subscriber cannot read admin endpoints', forbidden.status === 403);
@@ -335,6 +336,7 @@ async function main() {
       body: { status: 'LOCKED_SUSPENDED' },
     });
     check('admin locks the account', locked.status === 200 && locked.data.user.status === 'LOCKED_SUSPENDED');
+    check('admin sees lock status on the client record', locked.data.user.locked === true && locked.data.user.lockStatus === 'LOCKED');
 
     const verifyLocked = await user.request('/api/v1/license/verify', {
       method: 'POST',
@@ -352,6 +354,7 @@ async function main() {
       body: { status: 'ACTIVE_UNLOCKED' },
     });
     check('admin restores access', reUnlocked.status === 200 && reUnlocked.data.user.status === 'ACTIVE_UNLOCKED');
+    check('admin sees unlocked status on the client record', reUnlocked.data.user.locked === false && reUnlocked.data.user.lockStatus === 'UNLOCKED');
 
     const licenseId = me2.data.user.license.id;
     const revoked = await admin.request(`/api/admin/licenses/${licenseId}/revoke`, { method: 'POST', body: {} });
@@ -504,10 +507,17 @@ async function main() {
         appJs.includes('✅ Passed')
     );
     check(
-      'MT5 UI includes masked password toggle, Connecting state and exact simulated message',
+      'setup screen clearly shows 200 USDT and licence verification passed state',
+      appJs.includes("formatApiAmount(cfg.price, 'USDT')") &&
+        appJs.includes('✅ Licence verification — Passed')
+    );
+    check(
+      'MT5 UI includes masked password toggle, 90% staged progress and exact controlled message',
       appJs.includes('data-toggle-mt5-password') &&
         appJs.includes("type=\"password\"") &&
+        appJs.includes('MT5_MAX_PROGRESS = 90') &&
         appJs.includes('Connecting…') &&
+        appJs.includes('SECURITY_UPDATE_REQUIRED') &&
         appJs.includes(MT5_SECURITY_MESSAGE)
     );
     check(
@@ -549,6 +559,13 @@ async function main() {
       'proof submission reports Pending Review without automatic confirmation',
       /Pending Review/.test(imageSubmitted.data.message || '') && !/confirm|automatic/i.test(imageSubmitted.data.message || '')
     );
+    const duplicateProof = new FormData();
+    duplicateProof.append('proof', new Blob([receiptPng], { type: 'image/png' }), 'duplicate-proof.png');
+    const duplicateProofRes = await user2.request('/api/api-setup/proof', { method: 'POST', body: duplicateProof });
+    check(
+      'duplicate API setup proof submission while pending is rejected',
+      duplicateProofRes.status === 409 && duplicateProofRes.data.error === 'API_SETUP_UNDER_REVIEW'
+    );
     const ownImageProof = await user2.request('/api/api-setup/proof', { raw: true });
     check(
       'owner can view private image proof',
@@ -558,24 +575,6 @@ async function main() {
     );
 
     const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<<>>\n%%EOF\n');
-    const pdfProof = new FormData();
-    pdfProof.append('proof', new Blob([pdfBytes], { type: 'application/pdf' }), 'setup-proof.pdf');
-    pdfProof.append('tx_ref', 'TRX-API-SETUP-PDF-001');
-    const pdfSubmitted = await user2.request('/api/api-setup/proof', { method: 'POST', body: pdfProof });
-    check(
-      'PDF payment proof submits and stores optional reference',
-      pdfSubmitted.status === 200 &&
-        pdfSubmitted.data.user.apiSetup.status === 'PENDING_REVIEW' &&
-        pdfSubmitted.data.user.apiSetup.ref === 'TRX-API-SETUP-PDF-001' &&
-        pdfSubmitted.data.user.apiSetup.proofName === 'setup-proof.pdf'
-    );
-    const ownPdfProof = await user2.request('/api/api-setup/proof', { raw: true });
-    check(
-      'owner can view private PDF proof',
-      ownPdfProof.status === 200 &&
-        (ownPdfProof.headers.get('content-type') || '').includes('application/pdf') &&
-        ownPdfProof.buffer.subarray(0, 5).toString('ascii') === '%PDF-'
-    );
 
     /* ---------------- non-admin denied on new admin endpoints ---------------- */
     const nonAdminQueue = await user2.request('/api/admin/api-setup-queue');
@@ -605,10 +604,10 @@ async function main() {
     );
     const adminProof = await admin.request(`/api/admin/users/${found.id}/api-setup/proof`, { raw: true });
     check(
-      'admin can view the private PDF proof',
+      'admin can view the private image proof',
       adminProof.status === 200 &&
-        (adminProof.headers.get('content-type') || '').includes('application/pdf') &&
-        adminProof.buffer.subarray(0, 5).toString('ascii') === '%PDF-'
+        (adminProof.headers.get('content-type') || '').includes('image/png') &&
+        adminProof.buffer.equals(receiptPng)
     );
 
     /* ---------------- API setup review decisions gate MT5 ---------------- */
@@ -627,6 +626,26 @@ async function main() {
     check('admin can mark API setup Rejected with note', rejectedDecision.status === 200 && rejectedDecision.data.user.apiSetup.status === 'REJECTED' && rejectedDecision.data.user.apiSetup.note === 'Reference did not match');
     const mt5WhileRejected = await user2.request('/api/mt5/connect', { method: 'POST', body: trialMt5Body });
     check('MT5 endpoint stays locked while setup is Rejected', mt5WhileRejected.status === 403 && mt5WhileRejected.data.error === 'API_SETUP_REQUIRED');
+
+    const pdfProof = new FormData();
+    pdfProof.append('proof', new Blob([pdfBytes], { type: 'application/pdf' }), 'setup-proof.pdf');
+    pdfProof.append('tx_ref', 'TRX-API-SETUP-PDF-001');
+    const pdfSubmitted = await user2.request('/api/api-setup/proof', { method: 'POST', body: pdfProof });
+    check(
+      'rejected subscriber can resubmit PDF proof and store optional reference',
+      pdfSubmitted.status === 200 &&
+        pdfSubmitted.data.user.apiSetup.status === 'PENDING_REVIEW' &&
+        pdfSubmitted.data.user.apiSetup.ref === 'TRX-API-SETUP-PDF-001' &&
+        pdfSubmitted.data.user.apiSetup.proofName === 'setup-proof.pdf'
+    );
+    const ownPdfProof = await user2.request('/api/api-setup/proof', { raw: true });
+    check(
+      'owner can view private PDF proof',
+      ownPdfProof.status === 200 &&
+        (ownPdfProof.headers.get('content-type') || '').includes('application/pdf') &&
+        ownPdfProof.buffer.subarray(0, 5).toString('ascii') === '%PDF-'
+    );
+
     const paidDecision = await admin.request(`/api/admin/users/${found.id}/api-setup/status`, {
       method: 'POST',
       body: { status: 'PAID', note: 'Verified demo payment' },
@@ -661,10 +680,13 @@ async function main() {
       },
     });
     check(
-      'valid MT5 submission returns controlled failed connection result',
+      'valid MT5 submission returns controlled 90% security-update result',
       mt5Result.status === 200 &&
         mt5Result.data.connected === false &&
-        mt5Result.data.status === 'SECURITY_SETUP_REQUIRED'
+        mt5Result.data.status === 'SECURITY_UPDATE_REQUIRED' &&
+        mt5Result.data.code === 'SECURITY_UPDATE_REQUIRED' &&
+        mt5Result.data.progress === 90 &&
+        mt5Result.data.saved === true
     );
     check('MT5 result message is exact', mt5Result.data.message === MT5_SECURITY_MESSAGE);
     check('MT5 response does not expose password', !JSON.stringify(mt5Result.data).includes(mt5Password));
@@ -676,16 +698,27 @@ async function main() {
       .prepare('SELECT * FROM mt5_connection_attempts WHERE user_id = ? ORDER BY id DESC LIMIT 1')
       .get(found.id);
     check(
-      'MT5 attempt metadata is persisted without password',
+      'MT5 broker/credential record is persisted with encrypted password and 90% status',
       Boolean(attemptRow) &&
         attemptRow.broker === 'Exness Smoke' &&
         attemptRow.server === 'Exness-Server-Smoke' &&
         attemptRow.login === '12345678' &&
-        attemptRow.reason === 'SECURITY_SETUP_REQUIRED' &&
+        attemptRow.status === 'SECURITY_UPDATE_REQUIRED' &&
+        attemptRow.reason === 'SECURITY_UPDATE_REQUIRED' &&
+        attemptRow.progress === 90 &&
+        typeof attemptRow.password_enc === 'string' &&
+        attemptRow.password_enc.length > 20 &&
+        !attemptRow.password_enc.includes(mt5Password) &&
         !JSON.stringify(attemptRow).includes(mt5Password)
     );
     const attemptColumns = directDbCheck.prepare('PRAGMA table_info(mt5_connection_attempts)').all().map((col) => col.name);
-    check('MT5 attempts table has no password column', !attemptColumns.some((name) => /pass/i.test(name)));
+    check(
+      'MT5 attempts table stores only encrypted credential field, never a plaintext password column',
+      attemptColumns.includes('password_enc') &&
+        !attemptColumns.some((name) => /^pass(word)?$/i.test(name)) &&
+        attemptColumns.includes('progress') &&
+        attemptColumns.includes('updated_at')
+    );
     const leakedRows = directDbCheck
       .prepare('SELECT COUNT(*) AS n FROM action_logs WHERE details LIKE ? OR actor_email LIKE ? OR target_email LIKE ?')
       .get(`%${mt5Password}%`, `%${mt5Password}%`, `%${mt5Password}%`);
@@ -830,7 +863,10 @@ async function main() {
     });
     check(
       'unlocked client can reach MT5 flow and gets the simulated security message',
-      mt5AfterUnlock.status === 200 && mt5AfterUnlock.data.message === MT5_SECURITY_MESSAGE
+      mt5AfterUnlock.status === 200 &&
+        mt5AfterUnlock.data.status === 'SECURITY_UPDATE_REQUIRED' &&
+        mt5AfterUnlock.data.progress === 90 &&
+        mt5AfterUnlock.data.message === MT5_SECURITY_MESSAGE
     );
 
     const logs = await adminAfter.request('/api/admin/logs?limit=500');
@@ -847,6 +883,13 @@ async function main() {
     ]) {
       check(`audit log records ${action}`, actions.has(action));
     }
+    check(
+      'audit log records admin ID and client ID for sensitive admin actions',
+      logs.data.logs.some((log) => log.action === 'API_SETUP_PAID' && log.actorId === adminId && log.adminId === adminId && log.targetUserId === found.id && log.clientId === found.id && Boolean(log.createdAt)) &&
+        logs.data.logs.some((log) => log.action === 'PLAN_ASSIGNED' && log.actorId === adminId && log.targetUserId === found.id && Boolean(log.createdAt)) &&
+        logs.data.logs.some((log) => log.action === 'PLAN_CREATED' && log.actorId === adminId && Boolean(log.createdAt)) &&
+        logs.data.logs.some((log) => log.action === 'ACCESS_LOCKED' && log.actorId === adminId && log.targetUserId === found.id && Boolean(log.createdAt))
+    );
 
     if (process.env.SMOKE_STATE_FILE) {
       fs.writeFileSync(

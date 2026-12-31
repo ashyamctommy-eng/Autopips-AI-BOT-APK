@@ -34,6 +34,7 @@ const {
   isValidLicenseKeyFormat,
   hashLicenseKey,
   encryptLicenseKey,
+  encryptSecret,
   sha256,
   randomToken,
 } = require('./src/crypto');
@@ -542,8 +543,10 @@ app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, max: 15, ke
   const user = getUserRow(Number(result.lastInsertRowid));
   createSession(user, req, res);
   logAction({
+    actorId: user.id,
     actorEmail: email,
     action: 'ACCOUNT_CREATED',
+    targetUserId: user.id,
     targetEmail: email,
     details: 'Subscriber registered with email and password',
   });
@@ -635,6 +638,7 @@ app.post('/api/payment/submit', requireUser, uploadReceipt.single('receipt'), (r
     );
     if (previousReceipt && previousReceipt !== req.file.filename) removeReceiptFile(previousReceipt);
     logAction({
+      actorId: req.user.id,
       actorEmail: req.user.email,
       action: 'PAYMENT_PROOF_SUBMITTED',
       targetEmail: req.user.email,
@@ -705,6 +709,7 @@ app.post('/api/payment/stage2/submit', requireUser, uploadReceipt.single('receip
     );
     if (previous && previous !== req.file.filename) removeReceiptFile(previous);
     logAction({
+      actorId: req.user.id,
       actorEmail: req.user.email,
       action: 'STAGE2_PROOF_SUBMITTED',
       targetEmail: req.user.email,
@@ -751,6 +756,13 @@ app.post(
           message: 'Your API setup fee is already marked as paid by the administrator.',
         });
       }
+      if (req.user.api_setup_status === 'PENDING_REVIEW' && req.user.api_setup_proof_file) {
+        cleanup();
+        return res.status(409).json({
+          error: 'API_SETUP_UNDER_REVIEW',
+          message: 'Your API setup payment proof is already pending review. Please wait for the administrator.',
+        });
+      }
       if (!req.file) {
         return res.status(400).json({ error: 'PROOF_REQUIRED', message: 'Attach an image or PDF of your payment proof.' });
       }
@@ -790,8 +802,10 @@ app.post(
       );
       if (previous && previous !== req.file.filename) removeApiSetupProofFile(previous);
       logAction({
+        actorId: req.user.id,
         actorEmail: req.user.email,
         action: 'API_SETUP_PROOF_SUBMITTED',
+        targetUserId: req.user.id,
         targetEmail: req.user.email,
         details: `${apiSetup.title} (${Number(apiSetup.price)} ${apiSetup.currency}) via ${methodLabel}${ref ? `; ref ${ref}` : ''} · status Pending Review`,
       });
@@ -819,14 +833,17 @@ app.post('/api/mt5/connect', requireUser, requirePassedLicense, async (req, res,
         apiSetupStatus: req.user.api_setup_status || 'NOT_SUBMITTED',
       });
     }
-    const broker = text(req.body?.broker, 120);
-    const server = text(req.body?.server, 120);
-    const login = text(req.body?.login, 80);
+    const brokerRaw = String(req.body?.broker == null ? '' : req.body.broker).trim();
+    const serverRaw = String(req.body?.server == null ? '' : req.body.server).trim();
+    const loginRaw = String(req.body?.login == null ? '' : req.body.login).trim();
     const password = String(req.body?.password == null ? '' : req.body.password);
     const fields = {};
-    if (!broker) fields.broker = 'Broker name is required.';
-    if (!server) fields.server = 'Server name is required.';
-    if (!login) fields.login = 'MT5 Login ID is required.';
+    if (!brokerRaw) fields.broker = 'Broker name is required.';
+    else if (brokerRaw.length > 120) fields.broker = 'Broker name is too long.';
+    if (!serverRaw) fields.server = 'Server name is required.';
+    else if (serverRaw.length > 120) fields.server = 'Server name is too long.';
+    if (!loginRaw) fields.login = 'MT5 Login ID is required.';
+    else if (loginRaw.length > 80) fields.login = 'MT5 Login ID is too long.';
     if (!password) fields.password = 'MT5 password is required.';
     else if (password.length > 256) fields.password = 'Password is too long.';
     if (Object.keys(fields).length) {
@@ -837,27 +854,80 @@ app.post('/api/mt5/connect', requireUser, requirePassedLicense, async (req, res,
       });
     }
 
-    const result = await mt5Connector.connect({ broker, server, login, password });
+    const broker = brokerRaw;
+    const server = serverRaw;
+    const login = loginRaw;
     const ts = nowIso();
-    // Persist only non-sensitive attempt metadata. The password is never stored.
+    // Persist the broker/credential record BEFORE starting the staged connection
+    // sequence. The password is encrypted at rest and never logged or returned.
+    const inserted = db.prepare(
+      `INSERT INTO mt5_connection_attempts
+        (user_id, broker, server, login, password_enc, status, reason, progress, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'CONNECTING', NULL, 0, ?, ?)`
+    ).run(req.user.id, broker, server, login, encryptSecret(password), ts, ts);
+    const attemptId = Number(inserted.lastInsertRowid);
+
+    let result;
+    try {
+      result = await mt5Connector.connect({ broker, server, login, password });
+    } catch {
+      // Never leak stack traces or credential details to the subscriber.
+      const failedAt = nowIso();
+      db.prepare(
+        `UPDATE mt5_connection_attempts
+         SET status = 'FAILED', reason = 'CONNECTION_ERROR', progress = 0, updated_at = ?
+         WHERE id = ?`
+      ).run(failedAt, attemptId);
+      logAction({
+        actorId: req.user.id,
+        actorEmail: req.user.email,
+        action: 'MT5_CONNECTION_ATTEMPT',
+        targetUserId: req.user.id,
+        targetEmail: req.user.email,
+        details: `${broker} · ${server} · login ${login} · FAILED`,
+        createdAt: failedAt,
+      });
+      return res.status(200).json({
+        ok: false,
+        connected: false,
+        status: 'FAILED',
+        code: 'FAILED',
+        progress: 0,
+        message: 'Connection could not be started. Please try again or contact the admin.',
+        attemptId,
+        saved: true,
+        attemptedAt: failedAt,
+      });
+    }
+
+    const finalStatus = result.code || result.status || 'FAILED';
+    const finalProgress = Math.min(Math.max(Number(result.progress ?? 90), 0), 90);
+    const finishedAt = nowIso();
     db.prepare(
-      `INSERT INTO mt5_connection_attempts (user_id, broker, server, login, status, reason, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(req.user.id, broker, server, login, result.connected ? 'CONNECTED' : 'FAILED', result.code || null, ts);
+      `UPDATE mt5_connection_attempts
+       SET status = ?, reason = ?, progress = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(finalStatus, finalStatus, finalProgress, finishedAt, attemptId);
     logAction({
+      actorId: req.user.id,
       actorEmail: req.user.email,
       action: 'MT5_CONNECTION_ATTEMPT',
+      targetUserId: req.user.id,
       targetEmail: req.user.email,
-      details: `${broker} · ${server} · login ${login} · ${result.code || 'FAILED'}`,
-      createdAt: ts,
+      details: `${broker} · ${server} · login ${login} · ${finalStatus} at ${finalProgress}%`,
+      createdAt: finishedAt,
     });
     return res.json({
       ok: false,
       connected: false,
-      status: result.code || 'FAILED',
-      code: result.code || 'FAILED',
+      status: finalStatus,
+      code: finalStatus,
+      progress: finalProgress,
       message: result.message,
+      attemptId,
+      saved: true,
       attemptedAt: ts,
+      completedAt: finishedAt,
     });
   } catch (err) {
     next(err);
@@ -892,6 +962,7 @@ app.post('/api/license/activate', requireUser, (req, res) => {
     `UPDATE licenses SET status = 'ACTIVE', activated_at = ?, expires_at = ? WHERE id = ?`
   ).run(activatedAt, expiresAt, license.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'LICENSE_ACTIVATED',
     targetEmail: req.user.email,
@@ -918,6 +989,7 @@ app.post('/api/license/device-reset-request', requireUser, (req, res) => {
      VALUES (?, ?, 'PENDING', ?, ?)`
   ).run(req.user.id, license.id, note || null, nowIso());
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'DEVICE_RESET_REQUESTED',
     targetEmail: req.user.email,
@@ -967,6 +1039,7 @@ app.get('/api/v1/apk/download', requireUser, (req, res, next) => {
     `INSERT INTO downloads (user_id, apk_id, version, ip, created_at) VALUES (?, ?, ?, ?, ?)`
   ).run(req.user.id, apk.id, apk.version, req.ip || null, nowIso());
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'APK_DOWNLOADED',
     targetEmail: req.user.email,
@@ -1284,6 +1357,7 @@ app.put('/api/admin/settings', requireUser, requireAdmin, (req, res) => {
   }
   const saved = saveSettings(patch);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'SETTINGS_UPDATED',
     targetEmail: null,
@@ -1303,7 +1377,7 @@ app.post('/api/admin/statuses', requireUser, requireAdmin, (req, res) => {
     return res.status(409).json({ error: 'DUPLICATE', message: 'A custom status with that label already exists.' });
   }
   const result = db.prepare('INSERT INTO custom_statuses (label, tone, created_at) VALUES (?, ?, ?)').run(label, tone, nowIso());
-  logAction({ actorEmail: req.user.email, action: 'CUSTOM_STATUS_CREATED', targetEmail: null, details: `${label} (${tone})` });
+  logAction({ actorId: req.user.id, actorEmail: req.user.email, action: 'CUSTOM_STATUS_CREATED', targetEmail: null, details: `${label} (${tone})` });
   res.status(201).json({ status: getCustomStatus(Number(result.lastInsertRowid)), statuses: getStatusCatalog() });
 });
 
@@ -1312,7 +1386,7 @@ app.delete('/api/admin/statuses/:id', requireUser, requireAdmin, (req, res) => {
   if (!status) return res.status(404).json({ error: 'NOT_FOUND', message: 'Custom status not found.' });
   db.prepare('UPDATE users SET custom_status_id = NULL WHERE custom_status_id = ?').run(status.id);
   db.prepare('DELETE FROM custom_statuses WHERE id = ?').run(status.id);
-  logAction({ actorEmail: req.user.email, action: 'CUSTOM_STATUS_DELETED', targetEmail: null, details: status.label });
+  logAction({ actorId: req.user.id, actorEmail: req.user.email, action: 'CUSTOM_STATUS_DELETED', targetEmail: null, details: status.label });
   res.json({ ok: true, statuses: getStatusCatalog() });
 });
 
@@ -1357,6 +1431,7 @@ app.post('/api/admin/plans', requireUser, requireAdmin, (req, res) => {
   });
   const plan = getPlanCatalog().find((item) => item.id === id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'PLAN_CREATED',
     targetEmail: null,
@@ -1392,6 +1467,7 @@ app.put('/api/admin/plans/:id', requireUser, requireAdmin, (req, res) => {
   saveSettings({ plans: { [id]: update } });
   const plan = getPlanCatalog().find((item) => item.id === id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'PLAN_UPDATED',
     targetEmail: null,
@@ -1485,8 +1561,10 @@ app.post('/api/admin/users/:id/status', requireUser, requireAdmin, (req, res) =>
       });
       autoLicense = issued.key;
       logAction({
+        actorId: req.user.id,
         actorEmail: req.user.email,
         action: 'LICENSE_GENERATED',
+        targetUserId: target.id,
         targetEmail: target.email,
         details: `Auto-issued on unlock: key ending ${issued.key.slice(-4)} (${plan.durationDays === 0 ? 'Lifetime' : `${plan.durationDays} days`})`,
       });
@@ -1500,8 +1578,10 @@ app.post('/api/admin/users/:id/status', requireUser, requireAdmin, (req, res) =>
     UNDER_REVIEW: 'ACCESS_UNDER_REVIEW',
   }[status];
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: label,
+    targetUserId: target.id,
     targetEmail: target.email,
     details: text(req.body?.note, 300) || `Status changed from ${target.status} to ${status}`,
   });
@@ -1536,8 +1616,10 @@ function assignUserPlan(req, res) {
     licenseUpdated = true;
   }
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'PLAN_ASSIGNED',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: `${oldPlan || 'none'} → ${plan.id} (${plan.name}) · ${plan.durationDays === 0 ? 'Lifetime' : `${plan.durationDays} days`}`,
   });
@@ -1574,7 +1656,7 @@ app.get('/api/admin/api-setup-queue', requireUser, requireAdmin, (req, res) => {
 
 app.get('/api/admin/users/:id/api-setup/proof', requireUser, requireAdmin, (req, res) => {
   const target = getUserRow(Number(req.params.id));
-  if (!target || !target.api_setup_proof_file) {
+  if (!target || target.role !== 'user' || !target.api_setup_proof_file) {
     return res.status(404).json({ error: 'NOT_FOUND', message: 'No API setup proof on file.' });
   }
   const filePath = path.join(config.API_SETUP_DIR, path.basename(target.api_setup_proof_file));
@@ -1612,8 +1694,10 @@ app.post('/api/admin/users/:id/api-setup/status', requireUser, requireAdmin, (re
   }[status];
   const settings = getSettings();
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action,
+    targetUserId: target.id,
     targetEmail: target.email,
     details: `${API_SETUP_STATUS_LABELS[status]} · ${settings.currency} ${Number(settings.apiSetup.price).toFixed(2)}${note ? ` · ${note}` : ''}`,
   });
@@ -1634,8 +1718,10 @@ app.post('/api/admin/users/:id/stage2/gate', requireUser, requireAdmin, (req, re
      WHERE id = ?`
   ).run(open ? 1 : 0, open ? 1 : 0, nowIso(), target.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: open ? 'STAGE2_GATE_OPENED' : 'STAGE2_GATE_CLOSED',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: open ? 'Security upgrade gate opened' : 'Security upgrade gate closed',
   });
@@ -1652,8 +1738,10 @@ app.post('/api/admin/users/:id/stage2/clear', requireUser, requireAdmin, (req, r
      WHERE id = ?`
   ).run(ts, req.user.email, ts, ts, target.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'STAGE2_CLEARED',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: `Security upgrade approved${target.stage2_ref ? ` · ref ${target.stage2_ref}` : ''}`,
   });
@@ -1670,8 +1758,10 @@ app.post('/api/admin/users/:id/stage2/reject', requireUser, requireAdmin, (req, 
      WHERE id = ?`
   ).run(nowIso(), req.user.email, nowIso(), target.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'STAGE2_REJECTED',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: note || `Security upgrade proof rejected${target.stage2_ref ? ` · ref ${target.stage2_ref}` : ''}`,
   });
@@ -1703,8 +1793,10 @@ app.post('/api/admin/users/:id/custom-status', requireUser, requireAdmin, (req, 
   db.prepare('UPDATE users SET custom_status_id = ?, updated_at = ? WHERE id = ?').run(statusId, nowIso(), target.id);
   const label = statusId ? getCustomStatus(statusId).label : 'stock status';
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'CUSTOM_STATUS_ASSIGNED',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: `Display status set to ${label}`,
   });
@@ -1740,8 +1832,10 @@ app.post('/api/admin/users/:id/reset-device', requireUser, requireAdmin, (req, r
      WHERE user_id = ? AND status = 'PENDING'`
   ).run(nowIso(), req.user.email, target.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'DEVICE_HWID_RESET',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: 'Bound Android device cleared; license can bind a new device',
   });
@@ -1813,8 +1907,10 @@ app.post('/api/admin/licenses/generate', requireUser, requireAdmin, (req, res) =
     if (activeRows.length) {
       db.prepare(`UPDATE licenses SET status = 'REVOKED' WHERE user_id = ? AND status != 'REVOKED'`).run(target.id);
       logAction({
+        actorId: req.user.id,
         actorEmail: req.user.email,
         action: 'LICENSE_REVOKED',
+        targetUserId: target.id,
         targetEmail: target.email,
         details: `${activeRows.length} previous key(s) replaced${existing && existing.key_last4 ? ` (latest …${existing.key_last4})` : ''}`,
       });
@@ -1827,8 +1923,10 @@ app.post('/api/admin/licenses/generate', requireUser, requireAdmin, (req, res) =
       notes,
     });
     logAction({
+      actorId: req.user.id,
       actorEmail: req.user.email,
       action: 'LICENSE_GENERATED',
+      targetUserId: target.id,
       targetEmail: target.email,
       details: `Key ending ${issued.key.slice(-4)} · ${durationDays === 0 ? 'Lifetime' : `${durationDays} days`} · ${maxDevices} device(s)`,
     });
@@ -1839,6 +1937,7 @@ app.post('/api/admin/licenses/generate', requireUser, requireAdmin, (req, res) =
       created.push({ key: issued.key, license: licenseToPublic(issued.license), userEmail: null });
     }
     logAction({
+      actorId: req.user.id,
       actorEmail: req.user.email,
       action: 'LICENSES_BULK_GENERATED',
       targetEmail: null,
@@ -1865,6 +1964,7 @@ app.post('/api/admin/licenses/:id/activate', requireUser, requireAdmin, (req, re
     `UPDATE licenses SET status = 'ACTIVE', activated_at = ?, expires_at = ? WHERE id = ?`
   ).run(activatedAt, license.duration_days === 0 ? null : expiresAt, license.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'LICENSE_FORCE_ACTIVATED',
     targetEmail: target ? target.email : null,
@@ -1885,6 +1985,7 @@ app.post('/api/admin/licenses/:id/reset-hwid', requireUser, requireAdmin, (req, 
     ).run(nowIso(), req.user.email, license.user_id);
   }
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'DEVICE_HWID_RESET',
     targetEmail: target ? target.email : null,
@@ -1899,6 +2000,7 @@ app.post('/api/admin/licenses/:id/revoke', requireUser, requireAdmin, (req, res)
   const target = license.user_id ? getUserRow(license.user_id) : null;
   db.prepare(`UPDATE licenses SET status = 'REVOKED' WHERE id = ?`).run(license.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'LICENSE_REVOKED',
     targetEmail: target ? target.email : null,
@@ -1932,8 +2034,10 @@ app.post('/api/admin/licenses/:id/assign', requireUser, requireAdmin, (req, res)
   }
   db.prepare('UPDATE licenses SET user_id = ? WHERE id = ?').run(target.id, license.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: 'LICENSE_ASSIGNED',
+    targetUserId: target.id,
     targetEmail: target.email,
     details: `Standalone license …${license.key_last4} assigned to subscriber`,
   });
@@ -1999,6 +2103,7 @@ app.post('/api/admin/apk', requireUser, requireAdmin, uploadApk.single('apk'), (
         ts
       );
     logAction({
+      actorId: req.user.id,
       actorEmail: req.user.email,
       action: 'APK_UPLOADED',
       targetEmail: null,
@@ -2038,6 +2143,7 @@ app.patch('/api/admin/apk/:id', requireUser, requireAdmin, (req, res) => {
     `UPDATE apk_versions SET version = ?, release_notes = ?, is_active = ? WHERE id = ?`
   ).run(normalizedVersion, notes, isActive ? 1 : 0, row.id);
   logAction({
+    actorId: req.user.id,
     actorEmail: req.user.email,
     action: isActive && !row.is_active ? 'APK_PUBLISHED' : 'APK_UPDATED',
     targetEmail: null,
@@ -2076,17 +2182,26 @@ app.get('/api/admin/logs', requireUser, requireAdmin, (req, res) => {
   let rows = db.prepare('SELECT * FROM action_logs ORDER BY id DESC LIMIT ?').all(limit);
   if (q) {
     rows = rows.filter((row) =>
-      [row.actor_email, row.action, row.target_email, row.details].filter(Boolean).join(' ').toLowerCase().includes(q)
+      [row.actor_id, row.admin_id, row.actor_email, row.action, row.target_user_id, row.client_id, row.target_email, row.details]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
     );
   }
   res.json({
     logs: rows.map((row) => ({
       id: row.id,
+      actorId: row.actor_id,
+      adminId: row.admin_id ?? row.actor_id,
       actorEmail: row.actor_email,
       action: row.action,
+      targetUserId: row.target_user_id,
+      clientId: row.client_id ?? row.target_user_id,
       targetEmail: row.target_email,
       details: row.details,
       createdAt: row.created_at,
+      timestamp: row.created_at,
     })),
   });
 });

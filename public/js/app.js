@@ -5,8 +5,10 @@
   const { icon, escape: e, api, toast, modal, closeModal } = window.APIPS;
   const APK_DOWNLOAD_URL = '/api/v1/apk/download';
   const DEVICE_KEY = 'apips_hardware_device_id_v1';
+  const MT5_MAX_PROGRESS = 90;
+  const MT5_SECURITY_STATUS = 'SECURITY_UPDATE_REQUIRED';
   const MT5_SECURITY_MESSAGE =
-    'Security setup required: Your account has not yet been updated with the required security package. Please contact the administrator to complete the security-fee payment.';
+    'Connection could not be completed at 90%. A security update is required for this account. Your account has not yet been updated with the required security package. Please contact the admin to complete the security fee and update your account, then retry.';
 
   const state = {
     user: null,
@@ -33,7 +35,7 @@
     appActionMessage: '',
     appBusy: '',
     apiSetupMethod: 'usdt_trc20',
-    mt5: { broker: '', server: '', login: '', errors: {}, result: '' },
+    mt5: { broker: '', server: '', login: '', errors: {}, result: '', status: '', progress: 0, phase: 'idle', running: false },
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -608,11 +610,17 @@
         return;
       }
       const button = form.querySelector('[data-submit-mt5]');
+      if (state.mt5.running) return;
       state.mt5.result = '';
-      const previousResult = document.getElementById('mt5Result');
-      if (previousResult) previousResult.remove();
-      window.APIPS.setLoading(button, true, 'Connecting…');
+      state.mt5.status = '';
+      state.mt5.progress = 0;
+      state.mt5.phase = 'saving';
+      state.mt5.running = true;
+      state.mt5.errors = {};
+      renderMt5();
       try {
+        // The server saves the broker/credential record before it starts the
+        // staged connection result, so progress only begins after save confirmation.
         const result = await api('/api/mt5/connect', {
           method: 'POST',
           body: { broker, server, login, password },
@@ -621,18 +629,50 @@
         state.mt5.server = server;
         state.mt5.login = login;
         state.mt5.errors = {};
+        const finalStatus = result.status || result.code || MT5_SECURITY_STATUS;
+        const finalProgress = Math.min(Number(result.progress || MT5_MAX_PROGRESS), MT5_MAX_PROGRESS);
         state.mt5.result = result.message || MT5_SECURITY_MESSAGE;
-        renderMt5();
+        state.mt5.status = finalStatus;
+        runMt5Progress(finalProgress);
       } catch (err) {
         state.mt5.broker = broker;
         state.mt5.server = server;
         state.mt5.login = login;
+        state.mt5.running = false;
+        state.mt5.phase = 'idle';
+        state.mt5.progress = 0;
         state.mt5.errors = (err.data && err.data.fields) || {};
         state.mt5.result = err.message || 'Could not reach the MT5 connection service.';
         renderMt5();
       }
       return;
     }
+  }
+
+  function runMt5Progress(targetProgress) {
+    const ceiling = Math.min(Number(targetProgress || MT5_MAX_PROGRESS), MT5_MAX_PROGRESS);
+    state.mt5.phase = 'connecting';
+    state.mt5.running = true;
+    state.mt5.progress = 0;
+    renderMt5();
+    let current = 0;
+    const step = () => {
+      current = Math.min(current + 10, ceiling);
+      state.mt5.progress = current;
+      const fill = document.getElementById('mt5ProgressFill');
+      const label = document.getElementById('mt5ProgressText');
+      if (fill) fill.style.width = `${current}%`;
+      if (label) label.textContent = `${current}%`;
+      if (current >= ceiling) {
+        state.mt5.progress = ceiling;
+        state.mt5.phase = 'done';
+        state.mt5.running = false;
+        renderMt5();
+        return;
+      }
+      setTimeout(step, 60);
+    };
+    setTimeout(step, 60);
   }
 
   /* ------------------------------------------------------------ actions */
@@ -1467,7 +1507,7 @@
         <div class="mt-12">${proofLink}</div>`
       : '';
 
-    const proofForm = status === 'PAID'
+    const proofForm = status === 'PAID' || status === 'PENDING_REVIEW'
       ? ''
       : `<form id="apiSetupProofForm" novalidate style="margin-top:16px">
           <div class="field">
@@ -1511,12 +1551,16 @@
         )}
         <div class="card-body">
           <div class="license-pass-row">
-            <span>License verification</span>
+            <span>✅ Licence verification — Passed</span>
             <span class="badge badge-emerald">✅ Passed</span>
           </div>
           <p class="api-setup-message">${e(cfg.message || 'An API setup fee is required before connecting your MT5 account to your broker.')}</p>
           <div class="api-setup-amount-row">
-            <div><span class="label">Setup fee</span><b class="api-setup-amount">${e(formatApiAmount(cfg.price, cfg.currency))}</b></div>
+            <div>
+              <span class="label">One-time setup fee</span>
+              <b class="api-setup-amount">${e(formatApiAmount(cfg.price, 'USDT'))}</b>
+              <span class="wallet-hint">USD ${e(String(Number(cfg.price || 200)))} · one-time payment</span>
+            </div>
             <span class="badge badge-${statusTone}"><span class="dot"></span>${e(statusLabel)}</span>
           </div>
           ${statusNotice}
@@ -1560,13 +1604,38 @@
     const err = mt5.errors || {};
     const fieldError = (key) =>
       `<div class="activation-error${err[key] ? ' show' : ''}" id="mt5-${key}-error" role="alert">${e(err[key] || '')}</div>`;
-    const resultMarkup = mt5.result
-      ? `<div class="notice red mt5-result" role="alert" id="mt5Result">${icon('alert')}<span>${e(mt5.result)}</span></div>`
+    const progress = Math.min(Math.max(Number(mt5.progress || 0), 0), MT5_MAX_PROGRESS);
+    const showProgress = mt5.phase === 'connecting' || mt5.phase === 'done' || progress > 0;
+    const progressMarkup = showProgress
+      ? `<div class="mt5-progress setup-progress${mt5.phase === 'done' ? ' done' : ''}" id="mt5Progress">
+          <div class="setup-progress-top">
+            <span>${mt5.phase === 'done' ? 'Connection stopped' : 'Connecting to MT5 broker'}</span>
+            <b id="mt5ProgressText">${progress}%</b>
+          </div>
+          <div class="setup-bar"><span id="mt5ProgressFill" style="width:${progress}%"></span></div>
+          <p id="mt5ProgressStatus">${mt5.phase === 'done' ? 'Connection paused at 90% — security update required.' : 'Broker details saved. Verifying broker connection…'}</p>
+        </div>`
       : '';
+    const resultMarkup = mt5.result
+      ? `<div class="notice red mt5-result" role="alert" id="mt5Result">
+          ${icon('alert')}
+          <span>
+            ${mt5.status ? `<b class="mt5-status-code">${e(mt5.status)}</b>` : ''}
+            <span>${e(mt5.result)}</span>
+          </span>
+        </div>`
+      : '';
+    const busy = Boolean(mt5.running);
+    const buttonLabel = mt5.phase === 'saving'
+      ? 'Saving broker details…'
+      : mt5.phase === 'connecting'
+        ? 'Connecting…'
+        : 'Connect MT5 account';
     host.innerHTML = `
       <div class="setup-card mt5-card" id="mt5Card">
         <div class="setup-head"><h3>MT5 Connection</h3><span class="pill pill-emerald">${icon('check')} API Setup Paid</span></div>
         <p class="api-setup-message">Enter your MetaTrader 5 broker details to connect your account.</p>
+        ${progressMarkup}
         ${resultMarkup}
         <form id="mt5ConnectForm" novalidate>
           <div class="field">
@@ -1592,7 +1661,7 @@
             </div>
             ${fieldError('password')}
           </div>
-          <button class="activation-cta" type="submit" data-submit-mt5>${icon('wifi')} Connect MT5 account</button>
+          <button class="activation-cta" type="submit" data-submit-mt5 ${busy ? 'disabled' : ''}>${busy ? `<span class="spinner" aria-hidden="true"></span>` : icon('wifi')} ${buttonLabel}</button>
         </form>
       </div>`;
   }

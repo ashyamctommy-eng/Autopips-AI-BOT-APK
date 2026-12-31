@@ -88,8 +88,12 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS action_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id INTEGER,
+    admin_id INTEGER,
     actor_email TEXT,
     action TEXT NOT NULL,
+    target_user_id INTEGER,
+    client_id INTEGER,
     target_email TEXT,
     details TEXT,
     created_at TEXT NOT NULL
@@ -147,9 +151,12 @@ db.exec(`
     broker TEXT NOT NULL,
     server TEXT NOT NULL,
     login TEXT NOT NULL,
+    password_enc TEXT,
     status TEXT NOT NULL,
     reason TEXT,
-    created_at TEXT NOT NULL
+    progress INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT
   );
 
   CREATE INDEX IF NOT EXISTS idx_licenses_user ON licenses(user_id);
@@ -197,6 +204,19 @@ ensureColumns('users', {
   api_setup_amount: 'INTEGER',
   api_setup_currency: 'TEXT',
   custom_status_id: 'INTEGER',
+});
+
+ensureColumns('action_logs', {
+  actor_id: 'INTEGER',
+  admin_id: 'INTEGER',
+  target_user_id: 'INTEGER',
+  client_id: 'INTEGER',
+});
+
+ensureColumns('mt5_connection_attempts', {
+  password_enc: 'TEXT',
+  progress: 'INTEGER NOT NULL DEFAULT 0',
+  updated_at: 'TEXT',
 });
 
 function nowIso() {
@@ -368,6 +388,9 @@ function getApiSetupConfig() {
     title: settings.apiSetup.title || 'API Setup',
     price: Number(settings.apiSetup.price ?? 200),
     currency: settings.currency || 'USD',
+    payCurrency: 'USDT',
+    displayCurrency: 'USDT',
+    displayAmount: `${Number(settings.apiSetup.price ?? 200)} USDT`,
     message: settings.apiSetup.message || 'An API setup fee is required before connecting your MT5 account to your broker.',
     extraOptions: settings.apiSetup.extraOptions || '',
     primaryMethod,
@@ -398,11 +421,29 @@ function getStatusCatalog() {
   ];
 }
 
-function logAction({ actorEmail = null, action, targetEmail = null, details = null, createdAt = null }) {
+function logAction({
+  actorId = null,
+  actorEmail = null,
+  action,
+  targetUserId = null,
+  targetEmail = null,
+  details = null,
+  createdAt = null,
+}) {
   db.prepare(
-    `INSERT INTO action_logs (actor_email, action, target_email, details, created_at)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(actorEmail, action, targetEmail, details, createdAt || nowIso());
+    `INSERT INTO action_logs (actor_id, admin_id, actor_email, action, target_user_id, client_id, target_email, details, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    actorId == null ? null : Number(actorId),
+    actorId == null ? null : Number(actorId),
+    actorEmail,
+    action,
+    targetUserId == null ? null : Number(targetUserId),
+    targetUserId == null ? null : Number(targetUserId),
+    targetEmail,
+    details,
+    createdAt || nowIso()
+  );
 }
 
 function expireStaleLicenses() {
@@ -565,6 +606,9 @@ function userToPublic(row) {
       reviewedAt: row.api_setup_reviewed_at || null,
       note: row.api_setup_note || null,
     },
+    locked: row.status === 'LOCKED_SUSPENDED',
+    lockStatus: row.status === 'LOCKED_SUSPENDED' ? 'LOCKED' : 'UNLOCKED',
+    licenseVerification: licensePassed ? 'PASSED' : 'NOT_PASSED',
     displayStatus: customStatus
       ? { id: customStatus.id, label: customStatus.label, tone: customStatus.tone, custom: true }
       : null,

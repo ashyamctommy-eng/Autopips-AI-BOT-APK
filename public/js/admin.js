@@ -324,6 +324,7 @@
             <td data-label="Access">
               ${accessBadge}
               ${user.apiSetup && user.apiSetup.status !== 'NOT_SUBMITTED' ? `<div class="cell-sub">API setup: ${e(user.apiSetup.statusLabel || user.apiSetup.status)}</div>` : ''}
+              <div class="cell-sub">Lock status: ${user.locked ? 'Locked' : 'Unlocked'}</div>
               ${resetPending ? `<div class="cell-sub" style="color:#fcd34d">${icon('phone')} Reset requested</div>` : ''}
             </td>
             <td class="cell-actions" data-label="Actions"><div class="actions">${actions.join('')}</div></td>
@@ -515,7 +516,7 @@
         const tone = { PAID: 'emerald', PENDING_REVIEW: 'blue', REJECTED: 'red' };
         t3.innerHTML = apiSetup.map((user) => {
           const setup = user.apiSetup || {};
-          const amountLabel = setup.amount != null ? `${(Number(setup.amount) / 100).toFixed(2)} ${e(setup.currency || 'USD')}` : `${Number(state.settings && state.settings.apiSetup ? state.settings.apiSetup.price : 200).toFixed(2)} ${e(state.settings ? state.settings.currency : 'USD')}`;
+          const amountLabel = setup.amount != null ? `${(Number(setup.amount) / 100).toFixed(2)} USDT` : `${Number(state.settings && state.settings.apiSetup ? state.settings.apiSetup.price : 200).toFixed(2)} USDT`;
           const statusLabel = setup.statusLabel || String(setup.status || '').replace(/_/g, ' ');
           const badgeTone = tone[setup.status] || 'slate';
           return `
@@ -670,7 +671,7 @@
     let logs = state.logs;
     if (q) {
       logs = logs.filter((log) =>
-        [log.actorEmail, log.action, log.targetEmail, log.details].filter(Boolean).join(' ').toLowerCase().includes(q)
+        [log.actorId, log.actorEmail, log.action, log.targetUserId, log.targetEmail, log.details].filter(Boolean).join(' ').toLowerCase().includes(q)
       );
     }
     const tbody = $('#logRows');
@@ -685,8 +686,8 @@
         <tr>
           <td data-label="Time" class="muted-cell" style="white-space:nowrap">${e(window.APIPS.fmtDateTime(log.createdAt))}<div class="cell-sub">${e(window.APIPS.timeAgo(log.createdAt))}</div></td>
           <td data-label="Action"><span class="log-action ${logTone(log.action)}"><i></i>${e(String(log.action).replace(/_/g, ' '))}</span></td>
-          <td data-label="Actor"><span class="cell-key">${e(log.actorEmail || 'system')}</span></td>
-          <td data-label="Target">${e(log.targetEmail || '—')}</td>
+          <td data-label="Actor"><span class="cell-key">${e(log.actorEmail || 'system')}</span>${log.actorId ? `<div class="cell-sub">Admin ID #${e(String(log.actorId))}</div>` : ''}</td>
+          <td data-label="Target">${e(log.targetEmail || '—')}${log.targetUserId ? `<div class="cell-sub">Client ID #${e(String(log.targetUserId))}</div>` : ''}</td>
           <td data-label="Details" class="muted-cell">${e(log.details || '')}</td>
         </tr>`
       )
@@ -1221,8 +1222,8 @@
     if (!user) return;
     const setup = user.apiSetup || {};
     const amount = setup.amount != null
-      ? `${(Number(setup.amount) / 100).toFixed(2)} ${e(setup.currency || 'USD')}`
-      : `${Number(state.settings && state.settings.apiSetup ? state.settings.apiSetup.price : 200).toFixed(2)} ${e(state.settings ? state.settings.currency : 'USD')}`;
+      ? `${(Number(setup.amount) / 100).toFixed(2)} USDT`
+      : `${Number(state.settings && state.settings.apiSetup ? state.settings.apiSetup.price : 200).toFixed(2)} USDT`;
     const statusLabel = setup.statusLabel || String(setup.status || 'Not submitted').replace(/_/g, ' ');
     modal({
       title: `API setup fee · ${user.email}`,
